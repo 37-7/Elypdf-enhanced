@@ -2,7 +2,7 @@
 
 **A fast, offline PDF reader and editor for Windows — with the tools you actually use.**
 
-<!-- Brand image goes here: docs/brand/logo.png -->
+![Elypdf-enhanced](docs/brand/hero.png)
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-3d7fe5.svg)](LICENSE)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-6b7280)
