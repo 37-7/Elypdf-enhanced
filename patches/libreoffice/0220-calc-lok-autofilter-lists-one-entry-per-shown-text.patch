@@ -1,0 +1,99 @@
+From: Ely Office
+Subject: Calc LOK: AutoFilter lists one entry per shown text
+
+The text 1 and the number 1 were two AutoFilter entries that the
+kernel could not keep apart: a values query picks entries by text,
+and SC_EQUAL compares a text item with a number cell and a number
+item with a text cell by their shown text, so both rows stay or go
+together (Ely R27.105). .uno:AutoFilterValues now lists entries
+with the same shown text once: hidden when all are, selected when
+any is, their counts summed, texts equal without case as one (Ely's
+values query is case-blind, and now picks the column's entries
+without case too, so every row an entry counts is kept). A blank and a number shown as nothing
+are one entry too: a query for no text keeps or drops both. One
+number shown in two formats stays two entries, as in stock Calc.
+
+--- a/sc/source/ui/unoobj/docuno.cxx
++++ b/sc/source/ui/unoobj/docuno.cxx
+@@ -108,6 +108,7 @@
+ #include <queryentry.hxx>
+ #include <queryparam.hxx>
+ #include <dbdata.hxx>
++#include <map>
+ #include <unordered_set>
+ #include <conditio.hxx>
+ #include <validat.hxx>
+@@ -967,8 +968,20 @@ void lcl_FilterValues(tools::JsonWriter& rJson, ScDocument& rDoc, SCCOL nCol, SC
+     };
+     std::erase_if(aAll, blank);
+     std::sort(aAll.begin(), aAll.end(), aLess);
+-    rJson.put("filtered", bFiltered);
+-    auto aValues = rJson.startArray("values");
++    // Ely: one entry per shown text, as queries match.
++    struct Shown
++    {
++        OUString aText;
++        bool bHidden;
++        bool bSelected;
++        sal_Int64 nCount;
++    };
++    std::vector<Shown> aShown;
++    // 0017 queries without case, so the list folds it too.
++    const auto& rFold = ScGlobal::GetTransliteration(false);
++    const auto aFolded = [&rFold](const OUString& rA, const OUString& rB)
++    { return rFold.compareString(rA, rB) < 0; };
++    std::map<OUString, size_t, decltype(aFolded)> aAt(aFolded);
+     for (const ScTypedStrData& rStr : aEntries)
+     {
+         // The rules of ScGridWindow::LaunchAutoFilterMenu.
+@@ -980,15 +993,30 @@ void lcl_FilterValues(tools::JsonWriter& rJson, ScDocument& rDoc, SCCOL nCol, SC
+                                 || aNumbers.count(rStr.GetRoundedValue())));
+         else if (bNonEmpty && rStr.GetString().isEmpty())
+             bSelected = false;
+-        auto aValue = rJson.startStruct();
+-        rJson.put("text", rStr.GetString());
+-        rJson.put("hidden", rStr.IsHiddenByFilter());
+-        rJson.put("selected", bSelected);
+         const auto [aFrom, aTo] = std::equal_range(aAll.begin(), aAll.end(), rStr, aLess);
+         // Blank rows: whatever the filled cells leave.
+         const sal_Int64 nCount = blank(rStr) ? nRows - static_cast<sal_Int64>(aAll.size())
+                                                              : aTo - aFrom;
+-        rJson.put("count", nCount);
++        const auto [it, bNew] = aAt.try_emplace(rStr.GetString(), aShown.size());
++        if (bNew)
++            aShown.push_back({ rStr.GetString(), rStr.IsHiddenByFilter(), bSelected, nCount });
++        else
++        {
++            Shown& rShown = aShown[it->second];
++            rShown.bHidden = rShown.bHidden && rStr.IsHiddenByFilter();
++            rShown.bSelected = rShown.bSelected || bSelected;
++            rShown.nCount += nCount;
++        }
++    }
++    rJson.put("filtered", bFiltered);
++    auto aValues = rJson.startArray("values");
++    for (const Shown& rShown : aShown)
++    {
++        auto aValue = rJson.startStruct();
++        rJson.put("text", rShown.aText);
++        rJson.put("hidden", rShown.bHidden);
++        rJson.put("selected", rShown.bSelected);
++        rJson.put("count", rShown.nCount);
+     }
+ }
+ 
+--- a/sc/source/ui/view/cellsh2.cxx
++++ b/sc/source/ui/view/cellsh2.cxx
+@@ -409,7 +409,11 @@
+             else if (aOp == "values")
+             {
+                 // The column's own entries, so types match.
+-                std::set<OUString> aWanted;
++                // Ely: case-blind, as the query and the list are.
++                const auto& rFold = ScGlobal::GetTransliteration(false);
++                const auto aFolded = [&rFold](const OUString& rA, const OUString& rB)
++                { return rFold.compareString(rA, rB) < 0; };
++                std::set<OUString, decltype(aFolded)> aWanted(aFolded);
+                 if (const auto oValues = rCondition.get_child_optional("values"))
+                     for (const auto& rValue : *oValues)
+                         aWanted.insert(OUString::fromUtf8(rValue.second.data()));

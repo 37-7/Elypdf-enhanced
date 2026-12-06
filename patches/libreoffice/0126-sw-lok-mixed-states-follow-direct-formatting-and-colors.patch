@@ -1,0 +1,129 @@
+sw: LOK mixed states follow direct formatting, and colors report mixed
+
+Patch 0003 counts a character style's attributes when a selection
+spans styles. It counted them even where direct formatting covers
+the whole styled span, so after setting 14 pt over text in two
+styles of 12 and 18 pt the font height still read mixed, and Ely
+undid the change as failed (Ely C08.2). A style's attribute now
+counts only where no automatic format sets it over the span. The
+automatic formats are listed once per query and searched by start,
+as portions never overlap: 16,000 styled runs answer in 7 ms. An
+empty portion formats no text, so a range query skips it; one left
+at a word's end no longer made 14 pt over two styles read mixed.
+
+The font color and highlight states read the item with Get(), which
+gives the default for an invalid item: a selection in red and blue
+read as automatic color. Under LOK an invalid item now reports
+don't-care.
+--- a/sw/source/core/txtnode/thints.cxx
++++ b/sw/source/core/txtnode/thints.cxx
+@@ -2238,6 +2238,8 @@
+         {
+             // #i75299#
+             std::optional< std::vector< SwPoolItemEndPair > > pAttrArr;
++            // Ely: the node's automatic formats, read once.
++            std::optional< std::vector< const SwTextAttr* > > oAutoFormats;
+ 
+             const size_t coArrSz = RES_TXTATR_WITHEND_END - RES_CHRATR_BEGIN;
+ 
+@@ -2251,6 +2253,10 @@
+                 const sal_Int32* pAttrEnd = pHt->End();
+                 if ( ! pAttrEnd ) // no attributes without end
+                     continue;
++                // Ely: an empty portion formats no text in the range.
++                if (*pAttrEnd == nAttrStart && comphelper::LibreOfficeKit::isActive()
++                    && (RES_TXTATR_AUTOFMT == pHt->Which() || RES_TXTATR_CHARFMT == pHt->Which()))
++                    continue;
+ 
+                 bool bChkInvalid = false;
+                 if (nAttrStart <= nStt)        // before or exactly Start
+@@ -2353,6 +2359,46 @@
+                     {
+                         if (const SfxItemSet* pChrSet = CharFormat::GetItemSet(pHt->GetAttr()))
+                         {
++                            // Ely: direct formatting over the whole span wins.
++                            auto lcl_Covered = [&](sal_uInt16 nWhich)
++                            {
++                                if (!oAutoFormats)
++                                {
++                                    oAutoFormats.emplace();
++                                    // An empty one covers nothing and breaks the order.
++                                    for (size_t i = 0; i < nSize; ++i)
++                                        if (const SwTextAttr* pAuto = m_pSwpHints->Get(i);
++                                            RES_TXTATR_AUTOFMT == pAuto->Which()
++                                            && pAuto->GetStart() < *pAuto->End())
++                                            oAutoFormats->push_back(pAuto);
++                                }
++                                const auto& rAutos = *oAutoFormats;
++                                sal_Int32 nPos = std::max(nAttrStart, nStt);
++                                const sal_Int32 nTo = std::min(nHintEnd, nEnd);
++                                while (nPos < nTo)
++                                {
++                                    // Portions never overlap but may share a range.
++                                    auto it = std::upper_bound(
++                                        rAutos.begin(), rAutos.end(), nPos,
++                                        [](sal_Int32 nAt, const SwTextAttr* pAuto)
++                                        { return nAt < pAuto->GetStart(); });
++                                    sal_Int32 nNext = nPos;
++                                    while (it != rAutos.begin())
++                                    {
++                                        const SwTextAttr* pAuto = *--it;
++                                        const SfxItemSet* pAutoSet = CharFormat::GetItemSet(pAuto->GetAttr());
++                                        if (*pAuto->End() <= nPos)
++                                            break;
++                                        if (pAutoSet
++                                            && SfxItemState::SET == pAutoSet->GetItemState(nWhich, false))
++                                            nNext = std::max(nNext, *pAuto->End());
++                                    }
++                                    if (nNext == nPos)
++                                        return false;
++                                    nPos = nNext;
++                                }
++                                return true;
++                            };
+                             SfxWhichIter aIter(*pChrSet);
+                             for (sal_uInt16 nWhich = aIter.FirstWhich(); nWhich;
+                                  nWhich = aIter.NextWhich())
+@@ -2360,7 +2406,8 @@
+                                 const SfxPoolItem* pChrItem = nullptr;
+                                 if (isCHRATR(nWhich)
+                                     && SfxItemState::SET
+-                                           == pChrSet->GetItemState(nWhich, true, &pChrItem))
++                                           == pChrSet->GetItemState(nWhich, true, &pChrItem)
++                                    && !lcl_Covered(nWhich))
+                                     lcl_Check(pChrItem);
+                             }
+                         }
+--- a/sw/source/uibase/shells/textsh1.cxx
++++ b/sw/source/uibase/shells/textsh1.cxx
+@@ -3833,6 +3833,13 @@
+             {
+                 SfxItemSet aSet( GetPool() );
+                 rSh.GetCurAttr( aSet );
++                // Ely: a mixed selection reports don't-care.
++                if (comphelper::LibreOfficeKit::isActive()
++                    && aSet.GetItemState(RES_CHRATR_COLOR) == SfxItemState::INVALID)
++                {
++                    rSet.InvalidateItem(nWhich);
++                    break;
++                }
+                 const SvxColorItem& aColorItem = aSet.Get(RES_CHRATR_COLOR);
+                 rSet.Put( aColorItem.CloneSetWhich(SID_ATTR_CHAR_COLOR2) );
+             }
+@@ -3844,6 +3851,16 @@
+                 SfxItemSet aSet( GetPool() );
+                 rSh.GetCurAttr( aSet );
+                 const SvxBrushItem& aBrushItem = aSet.Get(RES_CHRATR_HIGHLIGHT);
++                // Ely: a mixed highlight or background is don't-care.
++                if (comphelper::LibreOfficeKit::isActive()
++                    && (aSet.GetItemState(RES_CHRATR_HIGHLIGHT) == SfxItemState::INVALID
++                        || (aBrushItem.GetColor() == COL_TRANSPARENT
++                            && aSet.GetItemState(RES_CHRATR_BACKGROUND)
++                                   == SfxItemState::INVALID)))
++                {
++                    rSet.InvalidateItem(nWhich);
++                    break;
++                }
+                 if( aBrushItem.GetColor() != COL_TRANSPARENT )
+                 {
+                     rSet.Put(SvxColorItem(aBrushItem.GetColor(), aBrushItem.getComplexColor(), nWhich));

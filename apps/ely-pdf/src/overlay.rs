@@ -1,0 +1,379 @@
+//! Page numbers and watermarks: asked, then drawn over the pages (PDF-09, PDF-10).
+
+use ely_gpui_component::{
+    buttons::{Button, ButtonVariant},
+    data_display::DescriptionList,
+    forms::{Checkbox, Choice, ColorPalette, Input, NumberInput, Select, TextInput},
+    overlays::Dialog as Card,
+    theme::ControlSize,
+};
+use ely_office::{Closing as _, Tabs as _};
+use gpui::{
+    AnyElement, App, AppContext as _, Context, Entity, Hsla, IntoElement, ParentElement as _, SharedString,
+    Styled as _, Window, div, rgb,
+};
+use serde_json::{Map, Value, json};
+
+use crate::viewer::Viewer;
+
+/// What the viewer is asking about.
+pub enum Overlay {
+    /// Page numbers: which pages, and how they read.
+    Numbers {
+        tab: u64,
+        pages: Option<Vec<usize>>,
+        start: usize,
+        format: String,
+        place: String,
+        size: f32,
+        rgb: u32,
+        margin: f32,
+        skip_first: bool,
+        prefix: Entity<TextInput>,
+        suffix: Entity<TextInput>,
+    },
+    /// A text watermark over the pages.
+    Mark { tab: u64, pages: Option<Vec<usize>>, text: Entity<TextInput>, size: f32, rgb: u32, alpha: f32, angle: f32 },
+    /// Taking a document's own watermarks off.
+    Remove { tab: u64, layers: bool },
+}
+
+/// The places a number can sit.
+const PLACES: [(&str, &str); 6] = [
+    ("footer-center", "pdf.number.footer_center"),
+    ("footer-left", "pdf.number.footer_left"),
+    ("footer-right", "pdf.number.footer_right"),
+    ("header-center", "pdf.number.header_center"),
+    ("header-left", "pdf.number.header_left"),
+    ("header-right", "pdf.number.header_right"),
+];
+
+/// The ways a number can read.
+const FORMATS: [(&str, &str); 5] = [
+    ("arabic", "pdf.number.arabic"),
+    ("roman", "pdf.number.roman"),
+    ("roman-lower", "pdf.number.roman_lower"),
+    ("alpha", "pdf.number.alpha"),
+    ("alpha-lower", "pdf.number.alpha_lower"),
+];
+
+impl Viewer {
+    /// Asks how the page numbers should read.
+    pub fn ask_numbers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(tab), Some(view)) = (self.core.active(), self.active_view()) else {
+            return self.no_document(cx);
+        };
+        let picked: Vec<usize> = view.read(cx).picked.iter().copied().collect();
+        let pages = (!picked.is_empty()).then_some(picked);
+        let prefix = cx.new(|cx| TextInput::new(window, cx));
+        let suffix = cx.new(|cx| TextInput::new(window, cx));
+        self.overlay = Some(Overlay::Numbers {
+            tab,
+            pages,
+            start: 1,
+            format: "arabic".into(),
+            place: "footer-center".into(),
+            size: 10.0,
+            rgb: 0,
+            margin: 36.0,
+            skip_first: false,
+            prefix,
+            suffix,
+        });
+        cx.notify();
+    }
+
+    /// Asks what the watermark should say and look like.
+    pub fn ask_mark(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(tab), Some(view)) = (self.core.active(), self.active_view()) else {
+            return self.no_document(cx);
+        };
+        let picked: Vec<usize> = view.read(cx).picked.iter().copied().collect();
+        let pages = (!picked.is_empty()).then_some(picked);
+        let text = cx.new(|cx| TextInput::new(window, cx));
+        self.overlay = Some(Overlay::Mark { tab, pages, text, size: 48.0, rgb: 0x808080, alpha: 0.3, angle: 45.0 });
+        cx.notify();
+    }
+
+    /// Asks what to take off.
+    pub fn ask_remove(&mut self, cx: &mut Context<Self>) {
+        let Some(tab) = self.core.active() else {
+            return self.no_document(cx);
+        };
+        self.overlay = Some(Overlay::Remove { tab, layers: true });
+        cx.notify();
+    }
+
+    /// Draws what the dialog asked for, in one step each.
+    fn go_overlay(&mut self, cx: &mut Context<Self>) {
+        let Some(overlay) = self.overlay.take() else {
+            return;
+        };
+        cx.notify();
+        let (tab, what, spec) = match overlay {
+            Overlay::Numbers { tab, pages, start, format, place, size, rgb, margin, skip_first, prefix, suffix } => {
+                let mut spec = Map::new();
+                if let Some(pages) = pages {
+                    spec.insert("pages".into(), json!(pages));
+                }
+                spec.insert("start".into(), json!(start));
+                spec.insert("format".into(), json!(format));
+                spec.insert("place".into(), json!(place));
+                spec.insert("size".into(), json!(size));
+                spec.insert("rgb".into(), json!(rgb));
+                spec.insert("margin".into(), json!(margin));
+                spec.insert("skip_first".into(), json!(skip_first));
+                spec.insert("prefix".into(), json!(prefix.read(cx).text().to_string()));
+                spec.insert("suffix".into(), json!(suffix.read(cx).text().to_string()));
+                (tab, "pdf.doing.page_numbers", Value::Object(spec))
+            }
+            Overlay::Mark { tab, pages, text, size, rgb, alpha, angle } => {
+                let mut spec = Map::new();
+                if let Some(pages) = pages {
+                    spec.insert("pages".into(), json!(pages));
+                }
+                spec.insert("text".into(), json!(text.read(cx).text().to_string()));
+                spec.insert("size".into(), json!(size));
+                spec.insert("rgb".into(), json!(rgb));
+                spec.insert("alpha".into(), json!(alpha));
+                spec.insert("angle".into(), json!(angle));
+                (tab, "pdf.doing.watermark", Value::Object(spec))
+            }
+            Overlay::Remove { tab, layers } => {
+                let mut spec = Map::new();
+                spec.insert("layers".into(), json!(layers));
+                (tab, "pdf.doing.remove_watermarks", Value::Object(spec))
+            }
+        };
+        let Some(view) = self.tab(tab).map(|tab| tab.view.clone()) else {
+            return;
+        };
+        let spec = spec.to_string();
+        let host = cx.weak_entity();
+        view.update(cx, |view, cx| {
+            let op = move |worker: &mut ely_pdf_engine::Worker, doc: ely_pdf_engine::Doc| match what {
+                "pdf.doing.page_numbers" => worker.page_numbers(doc, &spec),
+                "pdf.doing.watermark" => worker.watermark(doc, &spec),
+                _ => worker.remove_watermarks(doc, &spec),
+            };
+            // Say so when it lands: a removal that changed nothing is silent.
+            view.edit_then(what, op, move |_, done, cx| {
+                if done.is_err() {
+                    return;
+                }
+                let _ = host.update(cx, |viewer, cx| {
+                    let text = Viewer::text(cx, "pdf.overlay.done", &[]);
+                    viewer.toast(text, ely_gpui_component::primitives::Severity::Info, cx);
+                });
+            }, cx);
+        });
+    }
+
+    /// The open dialog of page numbers or watermarks, if any.
+    pub fn overlay_element(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let this = cx.entity();
+        let label = |key: &str| Self::text(cx, key, &[]);
+        let dismiss = {
+            let this = this.clone();
+            move |_: &mut Window, cx: &mut App| {
+                this.update(cx, |viewer, cx| {
+                    viewer.overlay = None;
+                    cx.notify();
+                })
+            }
+        };
+        let swatches = ely_office::panel::COLORS.map(|color| (format!("#{color:06X}"), Hsla::from(rgb(color))));
+        let card = match self.overlay.as_ref()? {
+            Overlay::Numbers { start, format, place, size, rgb: tint, margin, skip_first, prefix, suffix, .. } => {
+                let changed = this.clone();
+                let places: Vec<Choice> = PLACES.iter().map(|(value, key)| Choice::new(*value, label(key))).collect();
+                let where_ = Select::new("pdf-number-place", places)
+                    .selected(SharedString::from(place.clone()))
+                    .label(label("pdf.number.place"))
+                    .on_change({
+                        let changed = changed.clone();
+                        move |value, _, cx| changed.update(cx, |viewer, cx| {
+                            if let Some(Overlay::Numbers { place, .. }) = viewer.overlay.as_mut() {
+                                *place = value.to_string();
+                            }
+                            cx.notify();
+                        })
+                    });
+                let formats: Vec<Choice> = FORMATS.iter().map(|(value, key)| Choice::new(*value, label(key))).collect();
+                let how = Select::new("pdf-number-format", formats)
+                    .selected(SharedString::from(format.clone()))
+                    .label(label("pdf.number.format"))
+                    .on_change({
+                        let changed = changed.clone();
+                        move |value, _, cx| changed.update(cx, |viewer, cx| {
+                            if let Some(Overlay::Numbers { format, .. }) = viewer.overlay.as_mut() {
+                                *format = value.to_string();
+                            }
+                            cx.notify();
+                        })
+                    });
+                let from = NumberInput::new("pdf-number-start", *start as f64)
+                    .range(0.0, 100_000.0)
+                    .label(label("pdf.number.start"))
+                    .on_change({
+                        let changed = changed.clone();
+                        move |value, _, cx| changed.update(cx, |viewer, _| {
+                            if let Some(Overlay::Numbers { start, .. }) = viewer.overlay.as_mut() {
+                                *start = value.round().max(0.0) as usize;
+                            }
+                        })
+                    });
+                let sized = NumberInput::new("pdf-number-size", f64::from(*size))
+                    .range(4.0, 200.0)
+                    .label(label("pdf.number.size"))
+                    .on_change({
+                        let changed = changed.clone();
+                        move |value, _, cx| changed.update(cx, |viewer, _| {
+                            if let Some(Overlay::Numbers { size, .. }) = viewer.overlay.as_mut() {
+                                *size = value as f32;
+                            }
+                        })
+                    });
+                let gap = NumberInput::new("pdf-number-margin", f64::from(*margin))
+                    .range(0.0, 400.0)
+                    .suffix("pt")
+                    .label(label("pdf.number.margin"))
+                    .on_change({
+                        let changed = changed.clone();
+                        move |value, _, cx| changed.update(cx, |viewer, _| {
+                            if let Some(Overlay::Numbers { margin, .. }) = viewer.overlay.as_mut() {
+                                *margin = value as f32;
+                            }
+                        })
+                    });
+                let painted = this.clone();
+                let own = swatches.clone();
+                let mut color = ColorPalette::new("pdf-number-color", swatches.clone()).columns(5).on_change(move |color, _, cx| {
+                    let at = own.iter().position(|(_, swatch)| *swatch == color).expect("the palette hands back its own colors");
+                    painted.update(cx, |viewer, cx| {
+                        if let Some(Overlay::Numbers { rgb, .. }) = viewer.overlay.as_mut() {
+                            *rgb = ely_office::panel::COLORS[at];
+                        }
+                        cx.notify();
+                    })
+                });
+                if ely_office::panel::COLORS.contains(tint) {
+                    color = color.selected(rgb(*tint));
+                }
+                let skip = Checkbox::new("pdf-number-skip", *skip_first)
+                    .label(label("pdf.number.skip_first"))
+                    .on_change({
+                        let changed = changed.clone();
+                        move |on, _, cx| changed.update(cx, |viewer, _| {
+                            if let Some(Overlay::Numbers { skip_first, .. }) = viewer.overlay.as_mut() {
+                                *skip_first = on;
+                            }
+                        })
+                    });
+                let rows = DescriptionList::new()
+                    .item(label("pdf.number.place"), where_)
+                    .item(label("pdf.number.format"), how)
+                    .item(label("pdf.number.start"), from)
+                    .item(label("pdf.number.size"), sized)
+                    .item(label("pdf.number.margin"), gap)
+                    .item(label("pdf.text.color"), color)
+                    .item(label("pdf.number.prefix"), Input::new(prefix))
+                    .item(label("pdf.number.suffix"), Input::new(suffix));
+                let go = label("pdf.number.go");
+                Card::new("pdf-numbers", label("pdf.number.title"), dismiss)
+                    .child(div().flex().flex_col().gap_3().child(rows).child(skip))
+                    .action(ely_office::cancel(cx))
+                    .action(move |_| {
+                        Button::new("pdf-numbers-go", go)
+                            .variant(ButtonVariant::Primary)
+                            .on_click(move |_, _, cx| this.update(cx, |viewer, cx| viewer.go_overlay(cx)))
+                    })
+            }
+            Overlay::Mark { text, size, rgb: tint, alpha, angle, .. } => {
+                let sized = NumberInput::new("pdf-mark-size", f64::from(*size))
+                    .range(6.0, 400.0)
+                    .label(label("pdf.mark.size"))
+                    .on_change({
+                        let changed = this.clone();
+                        move |value, _, cx| changed.update(cx, |viewer, _| {
+                            if let Some(Overlay::Mark { size, .. }) = viewer.overlay.as_mut() {
+                                *size = value as f32;
+                            }
+                        })
+                    });
+                let turned = NumberInput::new("pdf-mark-angle", f64::from(*angle))
+                    .range(-180.0, 180.0)
+                    .suffix("°")
+                    .label(label("pdf.mark.angle"))
+                    .on_change({
+                        let changed = this.clone();
+                        move |value, _, cx| changed.update(cx, |viewer, _| {
+                            if let Some(Overlay::Mark { angle, .. }) = viewer.overlay.as_mut() {
+                                *angle = value as f32;
+                            }
+                        })
+                    });
+                let faded = NumberInput::new("pdf-mark-alpha", f64::from(*alpha) * 100.0)
+                    .range(1.0, 100.0)
+                    .suffix("%")
+                    .label(label("pdf.mark.alpha"))
+                    .on_change({
+                        let changed = this.clone();
+                        move |value, _, cx| changed.update(cx, |viewer, _| {
+                            if let Some(Overlay::Mark { alpha, .. }) = viewer.overlay.as_mut() {
+                                *alpha = (value / 100.0) as f32;
+                            }
+                        })
+                    });
+                let painted = this.clone();
+                let own = swatches.clone();
+                let mut color = ColorPalette::new("pdf-mark-color", swatches.clone()).columns(5).on_change(move |color, _, cx| {
+                    let at = own.iter().position(|(_, swatch)| *swatch == color).expect("the palette hands back its own colors");
+                    painted.update(cx, |viewer, cx| {
+                        if let Some(Overlay::Mark { rgb, .. }) = viewer.overlay.as_mut() {
+                            *rgb = ely_office::panel::COLORS[at];
+                        }
+                        cx.notify();
+                    })
+                });
+                if ely_office::panel::COLORS.contains(tint) {
+                    color = color.selected(rgb(*tint));
+                }
+                let rows = DescriptionList::new()
+                    .item(label("pdf.mark.text"), Input::new(text))
+                    .item(label("pdf.mark.size"), sized)
+                    .item(label("pdf.mark.angle"), turned)
+                    .item(label("pdf.mark.alpha"), faded)
+                    .item(label("pdf.text.color"), color);
+                let go = label("pdf.mark.go");
+                Card::new("pdf-mark", label("pdf.mark.wm_title"), dismiss).child(rows).action(ely_office::cancel(cx)).action(move |_| {
+                    Button::new("pdf-mark-go", go)
+                        .variant(ButtonVariant::Primary)
+                        .on_click(move |_, _, cx| this.update(cx, |viewer, cx| viewer.go_overlay(cx)))
+                })
+            }
+            Overlay::Remove { layers, .. } => {
+                let rows = Checkbox::new("pdf-remove-layers", *layers).label(label("pdf.mark.layers")).on_change({
+                    let changed = this.clone();
+                    move |on, _, cx| changed.update(cx, |viewer, _| {
+                        if let Some(Overlay::Remove { layers, .. }) = viewer.overlay.as_mut() {
+                            *layers = on;
+                        }
+                    })
+                });
+                let go = label("pdf.mark.remove_go");
+                Card::new("pdf-remove-mark", label("pdf.mark.remove_title"), dismiss)
+                    .detail(label("pdf.mark.remove_detail"))
+                    .child(rows)
+                    .action(ely_office::cancel(cx))
+                    .action(move |_| {
+                        Button::new("pdf-remove-mark-go", go)
+                            .variant(ButtonVariant::Danger)
+                            .size(ControlSize::Sm)
+                            .on_click(move |_, _, cx| this.update(cx, |viewer, cx| viewer.go_overlay(cx)))
+                    })
+            }
+        };
+        Some(card.into_any_element())
+    }
+}
