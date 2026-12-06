@@ -141,9 +141,10 @@ fn a_text_block_drags_to_a_new_place_in_one_step() {
     };
     let was = hello(cx).expect("hello");
     let (from, to) = (over(cx, &view, 0, (80.0, 66.0)), over(cx, &view, 0, (120.0, 166.0)));
-    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
-    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
-    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    // A plain drag picks the characters; Alt carries the block.
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::alt());
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::alt());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::alt());
     blocks(cx, &view);
     let now = hello(cx).expect("hello, moved");
     assert!((now[0] - was[0] - 40.0).abs() < 0.5 && (now[1] - was[1] - 100.0).abs() < 0.5, "{now:?} from {was:?}");

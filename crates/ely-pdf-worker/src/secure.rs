@@ -106,6 +106,7 @@ impl crate::Worker {
             tag::HISTORY | tag::PERMISSIONS | tag::REPAIR_REPORT | tag::LINKS | tag::METADATA | tag::EXPORT_IMAGE | tag::EXPORT_TEXT => Ok(None),
             tag::SIGNED => Ok(Some(ely_ipc::Pack::new().u64(0).bytes())),
             tag::ANNOTS => Ok(Some(br#"{"annots":[],"fields":[]}"#.to_vec())),
+            tag::WATERMARK_SCAN => Ok(Some(br#"{"annots":[],"layers":[],"ours":[],"repeat":[]}"#.to_vec())),
             _ => Err(io::Error::other(format!("{}pdf", may::REFUSED))),
         }
     }

@@ -104,4 +104,8 @@ void ely_drop_pen(fz_context *ctx, ely_pen *p);
 /* Family names of font files, one path a line; JSON of path and family. */
 int ely_font_names(fz_context *ctx, const char *paths, unsigned char **data, size_t *len);
 
+/* A page's top-level draws of indirect objects, and taking them out. */
+int ely_draws_of(fz_context *ctx, pdf_document *pdf, pdf_page *page, int *nums, int *forms, fz_rect *rects, int room);
+int ely_drop_draws(fz_context *ctx, pdf_document *pdf, pdf_page *page, const int *nums, int n);
+
 #endif

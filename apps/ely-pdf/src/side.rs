@@ -25,7 +25,7 @@ use crate::viewer::Viewer;
 /// The key context of the page list.
 pub const PAGES: &str = "PdfPages";
 /// A picture's width in pixels: its widest, its narrowest, and a wheel step.
-const WIDEST: f32 = 220.0;
+const WIDEST: f32 = 200.0;
 const NARROWEST: f32 = 40.0;
 const ZOOM_STEP: f32 = 12.0;
 /// Pixels between two pictures.

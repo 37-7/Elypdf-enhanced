@@ -39,6 +39,9 @@ pub enum Ask {
         margins: [f32; 4],
         /// The page the preview shows.
         shown: usize,
+        /// How many pages the scope covers; kept, so the dialog need not
+        /// read the viewer while it draws itself.
+        count: usize,
         /// The previewed page's size as seen, and its picture.
         seen: (f32, f32),
         picture: Option<Arc<RenderImage>>,
@@ -147,12 +150,29 @@ impl Viewer {
             which: Which::All,
             margins: [0.0; 4],
             shown,
+            count: 0,
             seen: (0.0, 0.0),
             picture: None,
             drag: None,
         });
         cx.notify();
+        self.recount_crop(cx);
         self.show_crop_page(cx);
+    }
+
+    /// Counts the pages the crop dialog covers.
+    fn recount_crop(&mut self, cx: &mut Context<Self>) {
+        let (tab, scope, from, to, which) = match self.ask.as_ref() {
+            Some(Ask::Crop { tab, scope, from, to, which, .. }) => (*tab, *scope, *from, *to, *which),
+            _ => return,
+        };
+        let Some(view) = self.tab(tab).map(|tab| tab.view.clone()) else {
+            return;
+        };
+        let counted = scoped_pages(&view.read(cx), scope, from, to, which).len();
+        if let Some(Ask::Crop { count, .. }) = self.ask.as_mut() {
+            *count = counted;
+        }
     }
 
     /// Draws the page the crop dialog previews, as the reader sees it.
@@ -542,13 +562,8 @@ impl Viewer {
             }
         };
         let card = match self.ask.as_ref()? {
-            Ask::Crop { scope, from, to, which, margins, shown, seen, picture, .. } => {
-                let count = this
-                    .read(cx)
-                    .active_view()
-                    .map(|view| scoped_pages(&view.read(cx), *scope, *from, *to, *which).len())
-                    .unwrap_or(0);
-                let title = ely_ui::i18n::counted(cx, "pdf.crop.title", count as u64, &[("count", &count.to_string())]);
+            Ask::Crop { scope, from, to, which, margins, shown, count, seen, picture, .. } => {
+                let title = ely_ui::i18n::counted(cx, "pdf.crop.title", *count as u64, &[("count", &count.to_string())]);
                 let sides = ["top", "right", "bottom", "left"];
                 let mut rows = sides.iter().enumerate().fold(DescriptionList::new(), |rows, (at, side)| {
                     let name = label(&format!("pdf.crop.{side}"));
@@ -573,6 +588,7 @@ impl Viewer {
                                 _ => Scope::All,
                             };
                         }
+                        viewer.recount_crop(cx);
                         cx.notify();
                     })
                 });
@@ -599,7 +615,7 @@ impl Viewer {
                     .selected(chosen)
                     .label(label("pdf.rotate.which"))
                     .on_change(move |value, _, cx| {
-                        picked.update(cx, |viewer, _| {
+                        picked.update(cx, |viewer, cx| {
                             if let Some(Ask::Crop { which, .. }) = viewer.ask.as_mut() {
                                 *which = match value.as_ref() {
                                     "even" => Which::Even,
@@ -610,6 +626,7 @@ impl Viewer {
                                     _ => Which::All,
                                 };
                             }
+                            viewer.recount_crop(cx);
                         })
                     });
                 rows = rows.item(label("pdf.rotate.scope"), pages).item(label("pdf.rotate.which"), side);
@@ -619,10 +636,11 @@ impl Viewer {
                         .range(1.0, 1_000_000.0)
                         .label(label("pdf.rotate.from"))
                         .on_change(move |value, _, cx| {
-                            first.update(cx, |viewer, _| {
+                            first.update(cx, |viewer, cx| {
                                 if let Some(Ask::Crop { from, .. }) = viewer.ask.as_mut() {
                                     *from = (value.round() as usize).saturating_sub(1);
                                 }
+                                viewer.recount_crop(cx);
                             })
                         });
                     let last = this.clone();
@@ -630,10 +648,11 @@ impl Viewer {
                         .range(1.0, 1_000_000.0)
                         .label(label("pdf.rotate.to"))
                         .on_change(move |value, _, cx| {
-                            last.update(cx, |viewer, _| {
+                            last.update(cx, |viewer, cx| {
                                 if let Some(Ask::Crop { to, .. }) = viewer.ask.as_mut() {
                                     *to = (value.round() as usize).saturating_sub(1);
                                 }
+                                viewer.recount_crop(cx);
                             })
                         });
                     rows = rows.item(label("pdf.rotate.from"), from_field).item(label("pdf.rotate.to"), to_field);

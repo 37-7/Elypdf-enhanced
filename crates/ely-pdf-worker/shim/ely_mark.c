@@ -426,7 +426,8 @@ int ely_drop_marked(fz_context *ctx, fz_document *doc, const char *key)
 }
 
 /* Takes off what a document's own maker left as a watermark: annotations
-   of that kind, and, when asked, layers named for it. */
+   of that kind, layers named for it, the streams Ely wrote, and the draws of
+   the objects named in `repeat`. */
 int ely_remove_watermarks(fz_context *ctx, fz_document *doc, const char *json)
 {
 	pdf_document *pdf = NULL;
@@ -436,25 +437,54 @@ int ely_remove_watermarks(fz_context *ctx, fz_document *doc, const char *json)
 	fz_var(pool);
 	fz_try(ctx)
 	{
-		fz_json *spec;
-		int layers;
+		fz_json *spec, *repeat;
+		int annots, layers, ours;
 		pdf = ely_pdf_of(ctx, doc);
 		pool = fz_new_pool(ctx);
 		spec = fz_parse_json(ctx, pool, json);
+		annots = flag_of(ctx, spec, "annots");
 		layers = flag_of(ctx, spec, "layers");
+		ours = flag_of(ctx, spec, "ours");
+		repeat = ely_member(ctx, spec, "repeat", FZ_JSON_ARRAY);
 		count = pdf_count_pages(ctx, pdf);
 		pdf_begin_operation(ctx, pdf, "Remove watermarks");
 		begun = 1;
 		for (number = 0; number < count; number++)
 		{
 			pdf_page *page = pdf_load_page(ctx, pdf, number);
-			pdf_annot *annot = pdf_first_annot(ctx, page);
-			while (annot)
+			if (annots)
 			{
-				pdf_annot *next = pdf_next_annot(ctx, annot);
-				if (pdf_annot_type(ctx, annot) == PDF_ANNOT_WATERMARK)
-					pdf_delete_annot(ctx, page, annot);
-				annot = next;
+				pdf_annot *annot = pdf_first_annot(ctx, page);
+				while (annot)
+				{
+					pdf_annot *next = pdf_next_annot(ctx, annot);
+					if (pdf_annot_type(ctx, annot) == PDF_ANNOT_WATERMARK)
+						pdf_delete_annot(ctx, page, annot);
+					annot = next;
+				}
+			}
+			if (ours)
+			{
+				pdf_obj *contents = pdf_dict_get(ctx, page->obj, PDF_NAME(Contents));
+				if (pdf_is_array(ctx, contents))
+				{
+					int i;
+					for (i = pdf_array_len(ctx, contents) - 1; i >= 0; i--)
+						if (pdf_dict_gets(ctx, pdf_array_get(ctx, contents, i), "ElyWatermark"))
+							pdf_array_delete(ctx, contents, i);
+				}
+			}
+			if (repeat && fz_json_array_length(ctx, repeat) > 0)
+			{
+				int n = fz_json_array_length(ctx, repeat), i;
+				int *nums = fz_malloc_array(ctx, n + 1, int);
+				for (i = 0; i < n; i++)
+				{
+					fz_json *one = fz_json_array_get(ctx, repeat, i);
+					nums[i] = one && one->type == FZ_JSON_NUMBER ? (int)one->u.number : 0;
+				}
+				ely_drop_draws(ctx, pdf, page, nums, n);
+				fz_free(ctx, nums);
 			}
 			fz_drop_page(ctx, (fz_page *)page);
 		}
@@ -489,5 +519,162 @@ int ely_remove_watermarks(fz_context *ctx, fz_document *doc, const char *json)
 		fz_drop_pool(ctx, pool);
 	fz_catch(ctx)
 		return ely_edit_failed(ctx, pdf, begun);
+	return 0;
+}
+
+/* One draw seen on a page, for the scan. */
+typedef struct
+{
+	int num, form, page;
+	fz_rect rect;
+} seen;
+
+/* What a document holds that looks like a watermark; JSON of what was
+   found, so the reader can choose. */
+int ely_watermark_scan(fz_context *ctx, fz_document *doc, unsigned char **data, size_t *len)
+{
+	pdf_document *pdf = NULL;
+	fz_buffer *buf = NULL;
+	fz_output *out = NULL;
+	seen *all = NULL;
+	int *nums = NULL, *forms = NULL, nall = 0, cap = 0, number, count, first = 1;
+	fz_rect *rects = NULL;
+	enum { ROOM = 64 };
+	fz_var(pdf);
+	fz_var(buf);
+	fz_var(out);
+	fz_var(all);
+	fz_var(nums);
+	fz_var(forms);
+	fz_var(rects);
+	fz_try(ctx)
+	{
+		pdf = ely_pdf_of(ctx, doc);
+		count = pdf_count_pages(ctx, pdf);
+		nums = fz_malloc_array(ctx, ROOM, int);
+		forms = fz_malloc_array(ctx, ROOM, int);
+		rects = fz_malloc_array(ctx, ROOM, fz_rect);
+		buf = fz_new_buffer(ctx, 1024);
+		out = fz_new_output_with_buffer(ctx, buf);
+		/* Watermark annotations, page by page. */
+		fz_write_string(ctx, out, "{\"annots\":[");
+		for (number = 0; number < count; number++)
+		{
+			pdf_page *page = pdf_load_page(ctx, pdf, number);
+			pdf_annot *annot = pdf_first_annot(ctx, page);
+			while (annot)
+			{
+				if (pdf_annot_type(ctx, annot) == PDF_ANNOT_WATERMARK)
+				{
+					fz_write_printf(ctx, out, "%s{\"page\":%d,\"id\":%d,\"rect\":", first ? "" : ",", number,
+						pdf_to_num(ctx, pdf_annot_obj(ctx, annot)));
+					ely_json_rect(ctx, out, pdf_bound_annot(ctx, annot));
+					fz_write_byte(ctx, out, '}');
+					first = 0;
+				}
+				annot = pdf_next_annot(ctx, annot);
+			}
+			fz_drop_page(ctx, (fz_page *)page);
+		}
+		/* Layers named for a watermark. */
+		fz_write_string(ctx, out, "],\"layers\":[");
+		first = 1;
+		{
+			pdf_obj *root = pdf_dict_get(ctx, pdf_trailer(ctx, pdf), PDF_NAME(Root));
+			pdf_obj *props = pdf_dict_get(ctx, root, PDF_NAME(OCProperties));
+			pdf_obj *ocgs = props ? pdf_dict_get(ctx, props, PDF_NAME(OCGs)) : NULL;
+			int i;
+			for (i = 0; ocgs && i < pdf_array_len(ctx, ocgs); i++)
+			{
+				pdf_obj *named = pdf_dict_get(ctx, pdf_array_get(ctx, ocgs, i), PDF_NAME(Name));
+				const char *name = named ? pdf_to_str_buf(ctx, named) : NULL;
+				if (name && (strstr(name, "atermark") || strstr(name, "ATERMARK")))
+				{
+					fz_write_string(ctx, out, first ? "" : ",");
+					ely_json_string(ctx, out, name);
+					first = 0;
+				}
+			}
+		}
+		/* The streams Ely itself wrote, and every draw of an object. */
+		fz_write_string(ctx, out, "],\"ours\":[");
+		first = 1;
+		for (number = 0; number < count; number++)
+		{
+			pdf_page *page = pdf_load_page(ctx, pdf, number);
+			pdf_obj *contents = pdf_dict_get(ctx, page->obj, PDF_NAME(Contents));
+			int i, n;
+			if (pdf_is_array(ctx, contents))
+				for (i = 0; i < pdf_array_len(ctx, contents); i++)
+					if (pdf_dict_gets(ctx, pdf_array_get(ctx, contents, i), "ElyWatermark"))
+					{
+						fz_write_printf(ctx, out, "%s%d", first ? "" : ",", number);
+						first = 0;
+						break;
+					}
+			n = ely_draws_of(ctx, pdf, page, nums, forms, rects, ROOM);
+			for (i = 0; i < n; i++)
+			{
+				if (nall == cap)
+				{
+					cap = cap * 2 + 32;
+					all = fz_realloc_array(ctx, all, cap, seen);
+				}
+				all[nall].num = nums[i];
+				all[nall].form = forms[i];
+				all[nall].page = number;
+				all[nall++].rect = rects[i];
+			}
+			fz_drop_page(ctx, (fz_page *)page);
+		}
+		/* The same object, in the same place, on more than one page. */
+		fz_write_string(ctx, out, "],\"repeat\":[");
+		first = 1;
+		{
+			int i, j, k;
+			for (i = 0; i < nall; i++)
+			{
+				int pages = 0, shown = 0;
+				if (all[i].num <= 0)
+					continue;
+				/* Counted once: an earlier twin already wrote it. */
+				for (j = 0; j < i; j++)
+					if (all[j].num == all[i].num && fabsf(all[j].rect.x0 - all[i].rect.x0) < 2 &&
+						fabsf(all[j].rect.y0 - all[i].rect.y0) < 2)
+						break;
+				if (j < i)
+					continue;
+				for (j = 0; j < nall; j++)
+					if (all[j].num == all[i].num && fabsf(all[j].rect.x0 - all[i].rect.x0) < 2 &&
+						fabsf(all[j].rect.y0 - all[i].rect.y0) < 2)
+						pages++;
+				if (pages < 2)
+					continue;
+				fz_write_printf(ctx, out, "%s{\"obj\":%d,\"form\":%d,\"rect\":", first ? "" : ",", all[i].num, all[i].form);
+				ely_json_rect(ctx, out, all[i].rect);
+				fz_write_string(ctx, out, ",\"pages\":[");
+				for (k = 0; k < nall; k++)
+					if (all[k].num == all[i].num && fabsf(all[k].rect.x0 - all[i].rect.x0) < 2 &&
+						fabsf(all[k].rect.y0 - all[i].rect.y0) < 2)
+						fz_write_printf(ctx, out, "%s%d", shown++ ? "," : "", all[k].page);
+				fz_write_string(ctx, out, "]}");
+				first = 0;
+			}
+		}
+		fz_write_string(ctx, out, "]}");
+		fz_close_output(ctx, out);
+		*len = fz_buffer_extract(ctx, buf, data);
+	}
+	fz_always(ctx)
+	{
+		fz_drop_output(ctx, out);
+		fz_drop_buffer(ctx, buf);
+		fz_free(ctx, all);
+		fz_free(ctx, nums);
+		fz_free(ctx, forms);
+		fz_free(ctx, rects);
+	}
+	fz_catch(ctx)
+		return ely_fail(ctx);
 	return 0;
 }

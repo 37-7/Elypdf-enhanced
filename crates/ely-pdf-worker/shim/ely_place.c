@@ -4,12 +4,14 @@
 
 #include "ely_shim.h"
 
-/* One drawn object: its kind and where it lands. */
+/* One drawn object: its kind, where it lands, and the object it draws. */
 typedef struct
 {
 	int form;
 	fz_matrix ctm;
 	fz_rect rect;
+	/* The indirect object number of the XObject; 0 when it has none. */
+	int num;
 } drawn;
 
 /* Counts top-level draws, following q, Q and cm. */
@@ -20,6 +22,8 @@ typedef struct
 	fz_matrix *stack;
 	int depth, room;
 	fz_matrix page;
+	/* The page's resources: a draw's name is looked up in them. */
+	pdf_obj *res;
 	drawn *found;
 	int n, cap;
 } inventory;
@@ -50,7 +54,17 @@ static void inv_cm(fz_context *ctx, pdf_processor *proc, float a, float b, float
 	inv->ctm = fz_concat(fz_make_matrix(a, b, c, d, e, f), inv->ctm);
 }
 
-static void found(fz_context *ctx, inventory *inv, int form, fz_rect box)
+/* The object number of the resource `name` on `res`. */
+static int xobject_num(fz_context *ctx, pdf_obj *res, const char *name)
+{
+	pdf_obj *xobj;
+	if (!res || !name)
+		return 0;
+	xobj = pdf_dict_get(ctx, pdf_dict_get(ctx, res, PDF_NAME(XObject)), name);
+	return xobj ? pdf_to_num(ctx, xobj) : 0;
+}
+
+static void found(fz_context *ctx, inventory *inv, int form, fz_rect box, int num)
 {
 	if (inv->n == inv->cap)
 	{
@@ -59,21 +73,23 @@ static void found(fz_context *ctx, inventory *inv, int form, fz_rect box)
 	}
 	inv->found[inv->n].form = form;
 	inv->found[inv->n].ctm = inv->ctm;
+	inv->found[inv->n].num = num;
 	inv->found[inv->n++].rect = fz_transform_rect(box, fz_concat(inv->ctm, inv->page));
 }
 
 static void inv_image(fz_context *ctx, pdf_processor *proc, const char *name, fz_image *image)
 {
-	(void)name;
+	inventory *inv = (inventory *)proc;
 	(void)image;
-	found(ctx, (inventory *)proc, 0, fz_unit_rect);
+	found(ctx, inv, 0, fz_unit_rect, xobject_num(ctx, inv->res, name));
 }
 
 static void inv_form(fz_context *ctx, pdf_processor *proc, const char *name, pdf_obj *form)
 {
+	inventory *inv = (inventory *)proc;
 	fz_rect box = fz_transform_rect(pdf_xobject_bbox(ctx, form), pdf_xobject_matrix(ctx, form));
 	(void)name;
-	found(ctx, (inventory *)proc, 1, box);
+	found(ctx, inv, 1, box, pdf_to_num(ctx, form));
 }
 
 /* The page's top-level draws, in content order. */
@@ -89,6 +105,7 @@ static int take_inventory(fz_context *ctx, pdf_document *pdf, pdf_page *page, dr
 		inv->super.op_Do_image = inv_image;
 		inv->super.op_Do_form = inv_form;
 		inv->ctm = fz_identity;
+		inv->res = pdf_page_resources(ctx, page);
 		pdf_page_transform(ctx, page, NULL, &inv->page);
 		pdf_process_contents(ctx, &inv->super, pdf, pdf_page_resources(ctx, page), pdf_page_contents(ctx, page), NULL, NULL);
 		pdf_close_processor(ctx, &inv->super);
@@ -390,4 +407,107 @@ int ely_add_image(fz_context *ctx, fz_document *doc, int number, const char *pat
 	fz_catch(ctx)
 		return ely_edit_failed(ctx, pdf, begun);
 	return 0;
+}
+
+/* The page's top-level draws that are indirect objects: number, form flag
+   and rect, up to `room`; how many were written. */
+int ely_draws_of(fz_context *ctx, pdf_document *pdf, pdf_page *page, int *nums, int *forms, fz_rect *rects, int room)
+{
+	drawn *list = NULL;
+	int n = 0, i, wrote = 0;
+	fz_var(list);
+	fz_try(ctx)
+	{
+		n = take_inventory(ctx, pdf, page, &list);
+		for (i = 0; i < n && wrote < room; i++)
+		{
+			if (list[i].num <= 0)
+				continue;
+			nums[wrote] = list[i].num;
+			forms[wrote] = list[i].form;
+			rects[wrote] = list[i].rect;
+			wrote++;
+		}
+	}
+	fz_always(ctx)
+		fz_free(ctx, list);
+	fz_catch(ctx)
+		fz_rethrow(ctx);
+	return wrote;
+}
+
+/* What a drop by object number needs. */
+typedef struct
+{
+	pdf_processor *out;
+	pdf_obj *res;
+	const int *nums;
+	int n, dropped;
+	void (*image)(fz_context *, pdf_processor *, const char *, fz_image *);
+	void (*form)(fz_context *, pdf_processor *, const char *, pdf_obj *);
+} dropper;
+
+static int among(const int *nums, int n, int num)
+{
+	int i;
+	for (i = 0; i < n; i++)
+		if (nums[i] == num)
+			return 1;
+	return 0;
+}
+
+static void drop_image(fz_context *ctx, pdf_processor *proc, const char *name, fz_image *image)
+{
+	dropper *d = fz_user_context(ctx);
+	if (among(d->nums, d->n, xobject_num(ctx, d->res, name)))
+	{
+		d->dropped++;
+		return;
+	}
+	d->image(ctx, proc, name, image);
+}
+
+static void drop_form(fz_context *ctx, pdf_processor *proc, const char *name, pdf_obj *form)
+{
+	dropper *d = fz_user_context(ctx);
+	if (among(d->nums, d->n, pdf_to_num(ctx, form)))
+	{
+		d->dropped++;
+		return;
+	}
+	d->form(ctx, proc, name, form);
+}
+
+/* Takes the draws of the objects `nums` out of the page's content; how many
+   went. */
+int ely_drop_draws(fz_context *ctx, pdf_document *pdf, pdf_page *page, const int *nums, int n)
+{
+	fz_buffer *buf = fz_new_buffer(ctx, 1024);
+	pdf_processor *out = NULL;
+	void *before = fz_user_context(ctx);
+	dropper d = { NULL, pdf_page_resources(ctx, page), nums, n, 0, NULL, NULL };
+	fz_var(out);
+	fz_try(ctx)
+	{
+		out = pdf_new_buffer_processor(ctx, buf, 0, 0);
+		d.out = out;
+		d.image = out->op_Do_image;
+		d.form = out->op_Do_form;
+		out->op_Do_image = drop_image;
+		out->op_Do_form = drop_form;
+		fz_set_user_context(ctx, &d);
+		pdf_process_contents(ctx, out, pdf, d.res, pdf_page_contents(ctx, page), NULL, NULL);
+		pdf_close_processor(ctx, out);
+		if (d.dropped > 0)
+			pdf_dict_put_drop(ctx, page->obj, PDF_NAME(Contents), pdf_add_stream(ctx, pdf, buf, NULL, 0));
+	}
+	fz_always(ctx)
+	{
+		fz_set_user_context(ctx, before);
+		pdf_drop_processor(ctx, out);
+		fz_drop_buffer(ctx, buf);
+	}
+	fz_catch(ctx)
+		fz_rethrow(ctx);
+	return d.dropped;
 }

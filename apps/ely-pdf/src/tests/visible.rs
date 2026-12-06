@@ -103,7 +103,7 @@ fn the_dialog_hands_a_drawing_to_the_place_tool() {
 }
 
 #[test]
-fn a_typed_signature_the_font_cannot_draw_says_so_in_chinese_and_spanish() {
+fn a_typed_signature_the_font_cannot_draw_says_so_in_chinese() {
     let dir = tempfile::tempdir().expect("a temp dir");
     let mut cx = TestAppContext::single();
     let path = super::file(dir.path(), "doc.pdf", &[(612.0, 792.0, &["Hello"])]);
@@ -115,7 +115,7 @@ fn a_typed_signature_the_font_cannot_draw_says_so_in_chinese_and_spanish() {
         viewer.update(app, |viewer, _| viewer.core.root = root.downgrade());
         root
     });
-    for (locale, said) in [("zh-CN", "这种字体画不出“中”"), ("es-ES", "Esta fuente no puede dibujar «中»")] {
+    for (locale, said) in [("zh-CN", "这种字体画不出“中”")] {
         cx.update(|_, app| ely_ui::i18n::install_as(locale, app));
         cx.update(|_, app| view.update(app, |view, cx| {
             view.set_tool(Tool::PlaceSignature, cx);

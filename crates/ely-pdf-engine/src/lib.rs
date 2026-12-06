@@ -6,6 +6,7 @@ mod edit;
 mod marks;
 mod output;
 mod overlay;
+pub use overlay::{Repeat, Watermarks};
 mod redact;
 mod secure;
 mod sign;

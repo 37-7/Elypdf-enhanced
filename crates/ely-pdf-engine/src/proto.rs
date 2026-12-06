@@ -95,6 +95,8 @@ pub mod tag {
     pub const DROP_MARKED: u8 = 65;
     /// Takes off a document's own watermarks.
     pub const REMOVE_WATERMARKS: u8 = 66;
+    /// What a document holds that looks like a watermark.
+    pub const WATERMARK_SCAN: u8 = 67;
     pub const OK: u8 = 100;
     pub const ERR: u8 = 101;
 }

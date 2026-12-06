@@ -34,8 +34,19 @@ pub enum Overlay {
     },
     /// A text watermark over the pages.
     Mark { tab: u64, pages: Option<Vec<usize>>, text: Entity<TextInput>, size: f32, rgb: u32, alpha: f32, angle: f32 },
-    /// Taking a document's own watermarks off.
-    Remove { tab: u64, layers: bool },
+    /// Taking watermarks off: what was found, and what is chosen.
+    Remove {
+        tab: u64,
+        /// Still looking.
+        scanning: bool,
+        /// What the document holds; none until the scan lands.
+        found: Option<ely_pdf_engine::Watermarks>,
+        annots: bool,
+        layers: bool,
+        ours: bool,
+        /// One choice a repeated object.
+        repeat: Vec<bool>,
+    },
 }
 
 /// The places a number can sit.
@@ -56,6 +67,31 @@ const FORMATS: [(&str, &str); 5] = [
     ("alpha", "pdf.number.alpha"),
     ("alpha-lower", "pdf.number.alpha_lower"),
 ];
+
+/// Pages as the reader counts them, runs folded: 1-3, 7, 9-12.
+fn pages_of(pages: impl Iterator<Item = usize>) -> String {
+    let mut list: Vec<usize> = pages.map(|page| page + 1).collect();
+    list.sort_unstable();
+    list.dedup();
+    let mut out = String::new();
+    let mut at = 0;
+    while at < list.len() {
+        let mut end = at;
+        while end + 1 < list.len() && list[end + 1] == list[end] + 1 {
+            end += 1;
+        }
+        if !out.is_empty() {
+            out.push_str(", ");
+        }
+        if end > at {
+            out.push_str(&format!("{}-{}", list[at], list[end]));
+        } else {
+            out.push_str(&list[at].to_string());
+        }
+        at = end + 1;
+    }
+    out
+}
 
 impl Viewer {
     /// Asks how the page numbers should read.
@@ -95,13 +131,59 @@ impl Viewer {
         cx.notify();
     }
 
-    /// Asks what to take off.
+    /// Asks what to take off, after looking at what is there.
     pub fn ask_remove(&mut self, cx: &mut Context<Self>) {
         let Some(tab) = self.core.active() else {
             return self.no_document(cx);
         };
-        self.overlay = Some(Overlay::Remove { tab, layers: true });
+        self.overlay = Some(Overlay::Remove { tab, scanning: true, found: None, annots: true, layers: true, ours: true, repeat: Vec::new() });
         cx.notify();
+        self.scan_watermarks(cx);
+    }
+
+    /// Reads what the document holds that looks like a watermark, off the
+    /// window: a large file must not hold the dialog still.
+    fn scan_watermarks(&mut self, cx: &mut Context<Self>) {
+        let Some(Overlay::Remove { tab, scanning, found, .. }) = self.overlay.as_mut() else {
+            return;
+        };
+        if !*scanning || found.is_some() {
+            return;
+        }
+        let tab = *tab;
+        let Some(view) = self.tab(tab).map(|tab| tab.view.clone()) else {
+            return;
+        };
+        let host = cx.weak_entity();
+        view.update(cx, |view, cx| {
+            let doc = view.doc;
+            view.off(
+                move |worker| worker.watermark_scan(doc),
+                move |_, done, cx| {
+                    let _ = host.update(cx, |viewer, cx| {
+                        if let Some(Overlay::Remove { scanning, found, repeat, .. }) = viewer.overlay.as_mut() {
+                            *scanning = false;
+                            match done {
+                                Ok(list) => {
+                                    crate::logs::note(&format!(
+                                        "watermarks: {} annotations, {} layers, {} ours, {} repeated",
+                                        list.annots.len(),
+                                        list.layers.len(),
+                                        list.ours.len(),
+                                        list.repeat.len()
+                                    ));
+                                    *repeat = vec![true; list.repeat.len()];
+                                    *found = Some(list);
+                                }
+                                Err(error) => crate::logs::note(&format!("watermarks: the scan failed ({:?})", error.kind())),
+                            }
+                        }
+                        cx.notify();
+                    });
+                },
+                cx,
+            );
+        });
     }
 
     /// Draws what the dialog asked for, in one step each.
@@ -139,9 +221,15 @@ impl Viewer {
                 spec.insert("angle".into(), json!(angle));
                 (tab, "pdf.doing.watermark", Value::Object(spec))
             }
-            Overlay::Remove { tab, layers } => {
+            Overlay::Remove { tab, annots, layers, ours, repeat, found, .. } => {
                 let mut spec = Map::new();
+                spec.insert("annots".into(), json!(annots));
                 spec.insert("layers".into(), json!(layers));
+                spec.insert("ours".into(), json!(ours));
+                let chosen: Vec<u64> = found
+                    .map(|list| list.repeat.iter().zip(repeat.iter()).filter(|(_, on)| **on).map(|(one, _)| one.obj).collect())
+                    .unwrap_or_default();
+                spec.insert("repeat".into(), json!(chosen));
                 (tab, "pdf.doing.remove_watermarks", Value::Object(spec))
             }
         };
@@ -352,15 +440,67 @@ impl Viewer {
                         .on_click(move |_, _, cx| this.update(cx, |viewer, cx| viewer.go_overlay(cx)))
                 })
             }
-            Overlay::Remove { layers, .. } => {
-                let rows = Checkbox::new("pdf-remove-layers", *layers).label(label("pdf.mark.layers")).on_change({
-                    let changed = this.clone();
-                    move |on, _, cx| changed.update(cx, |viewer, _| {
-                        if let Some(Overlay::Remove { layers, .. }) = viewer.overlay.as_mut() {
-                            *layers = on;
+            Overlay::Remove { scanning, found, annots, layers, ours, repeat, .. } => {
+                let mut rows = div().flex().flex_col().gap_2();
+                match found {
+                    None => rows = rows.child(div().text_sm().child(label(if *scanning { "pdf.mark.scan" } else { "pdf.mark.none_found" }))),
+                    Some(list) => {
+                        if list.annots.is_empty() && list.layers.is_empty() && list.ours.is_empty() && list.repeat.is_empty() {
+                            rows = rows.child(div().text_sm().child(label("pdf.mark.none_found")));
                         }
-                    })
-                });
+                        if !list.annots.is_empty() {
+                            let pages = pages_of(list.annots.iter().map(|(page, ..)| *page));
+                            let text = Viewer::text(cx, "pdf.mark.annots", &[("count", &list.annots.len().to_string()), ("pages", &pages)]);
+                            let changed = this.clone();
+                            rows = rows.child(Checkbox::new("pdf-remove-annots", *annots).label(text).on_change(move |on, _, cx| {
+                                changed.update(cx, |viewer, _| {
+                                    if let Some(Overlay::Remove { annots, .. }) = viewer.overlay.as_mut() {
+                                        *annots = on;
+                                    }
+                                })
+                            }));
+                        }
+                        if !list.layers.is_empty() {
+                            let text = Viewer::text(cx, "pdf.mark.layers", &[("names", &list.layers.join(", "))]);
+                            let changed = this.clone();
+                            rows = rows.child(Checkbox::new("pdf-remove-layers", *layers).label(text).on_change(move |on, _, cx| {
+                                changed.update(cx, |viewer, _| {
+                                    if let Some(Overlay::Remove { layers, .. }) = viewer.overlay.as_mut() {
+                                        *layers = on;
+                                    }
+                                })
+                            }));
+                        }
+                        if !list.ours.is_empty() {
+                            let pages = pages_of(list.ours.iter().copied());
+                            let text = Viewer::text(cx, "pdf.mark.ours", &[("pages", &pages)]);
+                            let changed = this.clone();
+                            rows = rows.child(Checkbox::new("pdf-remove-ours", *ours).label(text).on_change(move |on, _, cx| {
+                                changed.update(cx, |viewer, _| {
+                                    if let Some(Overlay::Remove { ours, .. }) = viewer.overlay.as_mut() {
+                                        *ours = on;
+                                    }
+                                })
+                            }));
+                        }
+                        // One choice a repeated object, so the wrong one can be left.
+                        for (at, one) in list.repeat.iter().enumerate() {
+                            let kind = Viewer::text(cx, if one.form { "pdf.mark.kind_form" } else { "pdf.mark.kind_image" }, &[]);
+                            let text = Viewer::text(cx, "pdf.mark.repeat", &[("kind", &kind), ("pages", &pages_of(one.pages.iter().copied()))]);
+                            let changed = this.clone();
+                            let on = repeat.get(at).copied().unwrap_or(true);
+                            rows = rows.child(Checkbox::new(SharedString::from(format!("pdf-remove-repeat-{at}")), on).label(text).on_change(move |on, _, cx| {
+                                changed.update(cx, |viewer, _| {
+                                    if let Some(Overlay::Remove { repeat, .. }) = viewer.overlay.as_mut() {
+                                        if let Some(slot) = repeat.get_mut(at) {
+                                            *slot = on;
+                                        }
+                                    }
+                                })
+                            }));
+                        }
+                    }
+                }
                 let go = label("pdf.mark.remove_go");
                 Card::new("pdf-remove-mark", label("pdf.mark.remove_title"), dismiss)
                     .detail(label("pdf.mark.remove_detail"))

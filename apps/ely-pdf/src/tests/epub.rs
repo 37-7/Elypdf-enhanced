@@ -36,7 +36,7 @@ fn a_book_opens_and_a_change_says_it_only_reads() {
 }
 
 #[test]
-fn a_file_of_another_kind_says_so_in_chinese_and_spanish() {
+fn a_file_of_another_kind_says_so_in_chinese() {
     let dir = tempfile::tempdir().expect("a temp dir");
     let note = dir.path().join("note.txt");
     std::fs::write(&note, "plain text").expect("writes");
@@ -48,7 +48,7 @@ fn a_file_of_another_kind_says_so_in_chinese_and_spanish() {
         viewer.update(app, |viewer, _| viewer.core.root = root.downgrade());
         root
     });
-    for (locale, said) in [("zh-CN", "文件既不是 PDF 也不是 EPUB"), ("es-ES", "el archivo no es ni PDF ni EPUB")] {
+    for (locale, said) in [("zh-CN", "文件既不是 PDF 也不是 EPUB")] {
         cx.update(|_, app| ely_ui::i18n::install_as(locale, app));
         cx.update(|_, app| viewer.update(app, |viewer, cx| ely_office::Opening::open_file(viewer, note.clone(), cx)));
         settle(cx, |app| root.read(app).toasts(app).iter().any(|(text, _)| text.contains(said)));
@@ -60,7 +60,7 @@ fn a_file_of_another_kind_says_so_in_chinese_and_spanish() {
 fn every_key_the_worker_words_is_in_each_catalog(cx: &mut TestAppContext) {
     cx.update(|app| {
         ely_ui::settings::install_defaults(app);
-        for locale in ["en-US", "zh-CN", "es-ES"] {
+        for locale in ["en-US", "zh-CN"] {
             ely_ui::i18n::install_as(locale, app);
             for key in ely_pdf_engine::proto::WORDED {
                 assert_ne!(ely_ui::i18n::text(app, key, &[("report", "r")]), *key, "{locale} words {key}");

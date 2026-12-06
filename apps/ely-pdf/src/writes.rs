@@ -259,6 +259,31 @@ impl Viewer {
         });
     }
 
+    /// Turns the aimed object a quarter turn about its middle.
+    pub fn rotate_object(&mut self, quarter: u8, cx: &mut Context<Self>) {
+        let Some(view) = self.active_view() else {
+            return;
+        };
+        let Some(crate::content::Aim::Object { page, index }) = view.read(cx).aim else {
+            return;
+        };
+        let Some(rect) = view.read(cx).layers.get(&page).and_then(|layer| layer.drawn.get(index)).map(|d| d.rect) else {
+            return;
+        };
+        // A quarter turn about the box's centre, in page space.
+        let (a, b, c, d) = match quarter % 4 {
+            1 => (0.0, 1.0, -1.0, 0.0),
+            3 => (0.0, -1.0, 1.0, 0.0),
+            _ => (-1.0, 0.0, 0.0, -1.0),
+        };
+        let (mx, my) = ((rect[0] + rect[2]) / 2.0, (rect[1] + rect[3]) / 2.0);
+        let change = [a, b, c, d, mx - (a * mx + c * my), my - (b * mx + d * my)];
+        crate::logs::note(&format!("object: page {page} number {index} turned {quarter} quarters"));
+        view.update(cx, |view, cx| {
+            view.edit("pdf.doing.turn_object", move |worker, doc| worker.place(doc, page, index, change), cx)
+        });
+    }
+
     /// Adds the picture on the clipboard: a copied file, or copied pixels.
     pub fn paste_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(view) = self.active_view() else {

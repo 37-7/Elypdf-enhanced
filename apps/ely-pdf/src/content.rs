@@ -68,6 +68,23 @@ pub enum Aim {
     Note(crate::annotate::Pick),
 }
 
+/// What a drag does to its object.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Grip {
+    /// Carries it.
+    Move,
+    /// The bottom right corner: both sides, aspect kept.
+    Corner,
+    /// The right edge: the width alone.
+    Right,
+    /// The left edge: the width alone, the right side fixed.
+    Left,
+    /// The bottom edge: the height alone.
+    Bottom,
+    /// The top edge: the height alone, the bottom side fixed.
+    Top,
+}
+
 /// An object or text block moved, or an object scaled.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Drag {
@@ -76,7 +93,7 @@ pub struct Drag {
     pub rect: [f32; 4],
     pub from: (f32, f32),
     pub now: (f32, f32),
-    pub scale: bool,
+    pub grip: Grip,
     /// Where the press landed, in window pixels.
     pub pressed: (f32, f32),
     /// The pointer went past a click's slack.
@@ -85,19 +102,62 @@ pub struct Drag {
     pub text: bool,
 }
 
-/// The corner handle's reach, in page points.
+/// A handle's reach, in page points.
 const HANDLE: f32 = 6.0;
+
+/// The handle of `rect` under `point`, if any. The edge handles sit at the
+/// middle of each edge, so a press near an end still aims at what is under.
+fn grip_at(rect: &[f32; 4], (px, py): (f32, f32)) -> Option<Grip> {
+    let [x0, y0, x1, y1] = *rect;
+    let band = HANDLE * 3.0;
+    let (mx, my) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    if (px - x1).abs() <= HANDLE && (py - y1).abs() <= HANDLE {
+        return Some(Grip::Corner);
+    }
+    if (px - x1).abs() <= HANDLE && (py - my).abs() <= band {
+        return Some(Grip::Right);
+    }
+    if (px - x0).abs() <= HANDLE && (py - my).abs() <= band {
+        return Some(Grip::Left);
+    }
+    if (py - y1).abs() <= HANDLE && (px - mx).abs() <= band {
+        return Some(Grip::Bottom);
+    }
+    if (py - y0).abs() <= HANDLE && (px - mx).abs() <= band {
+        return Some(Grip::Top);
+    }
+    None
+}
 
 impl Drag {
     /// The page-space change the drag makes.
     pub fn change(&self) -> [f32; 6] {
         let ([x0, y0, x1, y1], (dx, dy)) = (self.rect, (self.now.0 - self.from.0, self.now.1 - self.from.1));
-        match self.scale {
-            false => [1.0, 0.0, 0.0, 1.0, dx, dy],
-            true => {
+        let (w, h) = (x1 - x0, y1 - y0);
+        match self.grip {
+            Grip::Move => [1.0, 0.0, 0.0, 1.0, dx, dy],
+            Grip::Corner => {
                 // Aspect kept, the top left fixed.
-                let s = ((x1 - x0 + dx) / (x1 - x0)).max((y1 - y0 + dy) / (y1 - y0)).max(0.05);
+                let s = ((w + dx) / w).max((h + dy) / h).max(0.05);
                 [s, 0.0, 0.0, s, x0 - s * x0, y0 - s * y0]
+            }
+            Grip::Right => {
+                let s = ((w + dx) / w).max(0.05);
+                [s, 0.0, 0.0, 1.0, x0 - s * x0, 0.0]
+            }
+            Grip::Left => {
+                // The right side stays where it is.
+                let s = ((w - dx) / w).max(0.05);
+                [s, 0.0, 0.0, 1.0, x1 - s * x1, 0.0]
+            }
+            Grip::Bottom => {
+                let s = ((h + dy) / h).max(0.05);
+                [1.0, 0.0, 0.0, s, 0.0, y0 - s * y0]
+            }
+            Grip::Top => {
+                // The bottom side stays where it is.
+                let s = ((h - dy) / h).max(0.05);
+                [1.0, 0.0, 0.0, s, 0.0, y1 - s * y1]
             }
         }
     }
@@ -198,34 +258,32 @@ impl PdfView {
         let Some(layer) = self.layers.get(&page) else {
             return;
         };
-        let corner = |rect: &[f32; 4]| (point.0 - rect[2]).abs() <= HANDLE && (point.1 - rect[3]).abs() <= HANDLE;
         let held = match self.aim {
-            Some(Aim::Object { page: on, index }) if on == page => layer.drawn.get(index).filter(|d| corner(&d.rect)).map(|_| (index, true)),
+            Some(Aim::Object { page: on, index }) if on == page => layer.drawn.get(index).and_then(|d| grip_at(&d.rect, point).map(|grip| (index, grip))),
             _ => None,
         };
         let text = layer.blocks.iter().position(|b| b.editable && inside(&b.rect, point));
-        if pick && self.tool == Tool::Edit && held.is_none() && text.is_some() {
+        // Text wins over an object drawn all around it; a picture sitting on
+        // the text is aimed at, not picked through.
+        let around = |rect: &[f32; 4]| text.is_some_and(|t| covers(rect, &layer.blocks[t].rect));
+        let object = layer.drawn.iter().rposition(|d| inside(&d.rect, point) && !around(&d.rect));
+        if pick && self.tool == Tool::Edit && held.is_none() && text.is_some() && object.is_none() {
             // Choose the characters; the panel follows the hand.
             self.picking = true;
             self.select_from(at, cx);
             return cx.notify();
         }
-        // Text wins over an object drawn all around it.
-        let around = |rect: &[f32; 4]| text.is_some_and(|t| covers(rect, &layer.blocks[t].rect));
-        let hit = held.or_else(|| {
-            let object = layer.drawn.iter().rposition(|d| inside(&d.rect, point) && !around(&d.rect));
-            object.map(|index| (index, false))
-        });
+        let hit = held.or_else(|| object.map(|index| (index, Grip::Move)));
         self.aim = match hit {
-            Some((index, scale)) => {
+            Some((index, grip)) => {
                 let rect = layer.drawn[index].rect;
                 let pressed = (f32::from(at.x), f32::from(at.y));
-                self.drag = Some(Drag { page, index, rect, from: point, now: point, scale, pressed, moved: false, text: false });
+                self.drag = Some(Drag { page, index, rect, from: point, now: point, grip, pressed, moved: false, text: false });
                 Some(Aim::Object { page, index })
             }
             None => text.map(|index| {
                 let (rect, pressed) = (layer.blocks[index].rect, (f32::from(at.x), f32::from(at.y)));
-                self.drag = Some(Drag { page, index, rect, from: point, now: point, scale: false, pressed, moved: false, text: true });
+                self.drag = Some(Drag { page, index, rect, from: point, now: point, grip: Grip::Move, pressed, moved: false, text: true });
                 Aim::Text { page, index, range: None }
             }),
         };
@@ -317,7 +375,7 @@ impl PdfView {
         }
         let (page, index, change) = (drag.page, drag.index, drag.change());
         self.edit(
-            if drag.scale { "pdf.doing.scale_object" } else { "pdf.doing.move_object" },
+            if drag.grip == Grip::Move { "pdf.doing.move_object" } else { "pdf.doing.scale_object" },
             move |worker, doc| worker.place(doc, page, index, change),
             cx,
         );
@@ -363,8 +421,13 @@ impl PdfView {
             marks.push(outline(rect, aimed(true, index)));
             if aimed(true, index) {
                 let (x, y, w, h) = rect_on(rect, size, self.rotate, scale);
-                let corner = div().absolute().left(px(x + w - 4.0)).top(px(y + h - 4.0)).size(px(8.0)).bg(colors.focus);
-                marks.push(corner.into_any_element());
+                // The corner keeps the aspect; the four edges stretch one way.
+                let handle = |left: f32, top: f32| div().absolute().left(px(left)).top(px(top)).size(px(8.0)).bg(colors.focus).into_any_element();
+                marks.push(handle(x + w - 4.0, y + h - 4.0));
+                marks.push(handle(x + w / 2.0 - 4.0, y - 4.0));
+                marks.push(handle(x + w / 2.0 - 4.0, y + h - 4.0));
+                marks.push(handle(x - 4.0, y + h / 2.0 - 4.0));
+                marks.push(handle(x + w - 4.0, y + h / 2.0 - 4.0));
             }
         }
         marks
@@ -380,10 +443,18 @@ mod tests {
 
     #[test]
     fn a_drag_moves_or_scales_from_the_top_left() {
-        let mut drag = Drag { page: 0, index: 0, rect: [10.0, 20.0, 110.0, 70.0], from: (50.0, 40.0), now: (60.0, 45.0), scale: false, pressed: (0.0, 0.0), moved: true, text: false };
+        let mut drag = Drag { page: 0, index: 0, rect: [10.0, 20.0, 110.0, 70.0], from: (50.0, 40.0), now: (60.0, 45.0), grip: Grip::Move, pressed: (0.0, 0.0), moved: true, text: false };
         assert_eq!(drag.change(), [1.0, 0.0, 0.0, 1.0, 10.0, 5.0]);
         assert_eq!(drag.shown(), [20.0, 25.0, 120.0, 75.0]);
-        drag = Drag { from: (110.0, 70.0), now: (210.0, 80.0), scale: true, ..drag };
+        drag = Drag { from: (110.0, 70.0), now: (210.0, 80.0), grip: Grip::Corner, ..drag };
         assert_eq!(drag.shown(), [10.0, 20.0, 210.0, 120.0], "twice as wide, twice as tall");
+    }
+
+    #[test]
+    fn an_edge_stretches_one_way_only() {
+        let drag = Drag { page: 0, index: 0, rect: [10.0, 20.0, 110.0, 70.0], from: (110.0, 45.0), now: (160.0, 45.0), grip: Grip::Right, pressed: (0.0, 0.0), moved: true, text: false };
+        assert_eq!(drag.shown(), [10.0, 20.0, 160.0, 70.0], "half again as wide, as tall as it was");
+        let left = Drag { grip: Grip::Left, from: (10.0, 45.0), now: (60.0, 45.0), ..drag };
+        assert_eq!(left.shown(), [60.0, 20.0, 110.0, 70.0], "the right side stays, the left moves in");
     }
 }

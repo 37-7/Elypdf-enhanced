@@ -117,12 +117,13 @@ impl PdfView {
     }
 
     /// A window point as (page, point on it), if any.
-    /// Whether a window point is over a character of the page under it.
-    pub fn over_text(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+    /// Whether a window point is over a character the page has already read.
+    /// Hovering never asks for text: that would keep the view busy.
+    pub fn over_text(&self, at: Point<Pixels>) -> bool {
         let Some((page, point)) = self.page_at(at) else {
             return false;
         };
-        let Some(chars) = self.page_text(page, cx) else {
+        let Some(chars) = self.text.get(&page) else {
             return false;
         };
         chars.iter().any(|c| point.0 >= c.rect[0] && point.0 <= c.rect[2] && point.1 >= c.rect[1] && point.1 <= c.rect[3])
@@ -222,8 +223,7 @@ impl PdfView {
                 Mode::Single => self.current,
                 // Either page of a pair in view may be current.
                 Mode::Two | Mode::Book if held && pair(self.mode, first.page) == pair(self.mode, self.current) => self.current,
-                // At an end the page in hand stays, so the last two do not trade places.
-                _ if ended && showing.iter().any(|s| s.place.page == self.current) => self.current,
+                _ if ended && showing.iter().any(|s| s.place.page == self.current && ahead(&s.place)) => self.current,
                 _ => first.page,
             };
             if now != self.current {
@@ -315,19 +315,24 @@ impl PdfView {
                 down.update(cx, |view, cx| {
                     window.focus(&view.focus, cx);
                     view.let_go();
-                    // Text under the hand is picked, a note or a link clicked;
-                    // blank paper is taken by the hand.
-                    let over = view.tool.selects() && view.over_text(event.position, cx);
+                    let over = view.tool.selects() && view.over_text(event.position);
                     let note = view.page_at(event.position).filter(|at| view.over_note(*at));
+                    // Until a page's text is read a press picks, as it always did.
+                    let unread = view.page_at(event.position).is_some_and(|(page, _)| !view.text.contains_key(&page));
+                    let text_tool = view.tool.selects() && view.tool != crate::content::Tool::Read;
                     match view.tool {
-                        _ if over => view.select_from(event.position, cx),
-                        // A shape, a field or a link is picked whatever tool is in hand.
-                        _ if note.is_some() => view.click(note.expect("just tested"), cx),
-                        tool if tool.edits() => view.press(event.position, !event.modifiers.alt, cx),
-                        tool if tool.selects() => {
+                        // A text tool picks wherever the press lands.
+                        _ if text_tool => view.select_from(event.position, cx),
+                        // Reading: text is picked, a note clicked, blank paper taken by the hand.
+                        crate::content::Tool::Read if over || unread => view.select_from(event.position, cx),
+                        crate::content::Tool::Read if note.is_some() => view.click(note.expect("just tested"), cx),
+                        crate::content::Tool::Read => {
                             view.grab_at(event.position, false);
                             cx.notify();
                         }
+                        // Editing moves objects and text.
+                        tool if tool.edits() => view.press(event.position, !event.modifiers.alt, cx),
+                        // Every other tool draws.
                         _ => view.sketch_from(event.position, cx),
                     }
                 })
@@ -368,7 +373,7 @@ impl PdfView {
                         };
                     }
                     // The pointer's shape follows what it is over.
-                    let over = view.over_text(event.position, cx);
+                    let over = view.over_text(event.position);
                     if over != view.over_text {
                         view.over_text = over;
                         cx.notify();

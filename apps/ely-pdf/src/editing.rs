@@ -196,7 +196,22 @@ impl Render for EditPanel {
             Aim::Object { .. } => {
                 let image = matches!(aim, Aim::Object { page, index } if view.read(cx).layers.get(&page).and_then(|l| l.drawn.get(index)).is_some_and(|d| !d.form));
                 let (swap, gone) = (viewer.downgrade(), viewer.downgrade());
+                let (left, right) = (viewer.downgrade(), viewer.downgrade());
                 buttons
+                    .child(
+                        Button::new("pdf-object-turn-left", label(cx, "pdf.note.turn_left"))
+                            .size(ControlSize::Sm)
+                            .on_click(move |_, _, cx| {
+                                left.update(cx, |viewer, cx| viewer.rotate_object(3, cx)).ok();
+                            }),
+                    )
+                    .child(
+                        Button::new("pdf-object-turn-right", label(cx, "pdf.note.turn_right"))
+                            .size(ControlSize::Sm)
+                            .on_click(move |_, _, cx| {
+                                right.update(cx, |viewer, cx| viewer.rotate_object(1, cx)).ok();
+                            }),
+                    )
                     .children(image.then(|| {
                         Button::new("pdf-object-replace", label(cx, "pdf.object.replace"))
                             .size(ControlSize::Sm)

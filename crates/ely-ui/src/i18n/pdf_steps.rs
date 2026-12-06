@@ -60,6 +60,7 @@ pub(super) const EN: &[(&str, &str)] = &[
     ("pdf.doing.page_numbers", "adding page numbers"),
     ("pdf.doing.watermark", "adding a watermark"),
     ("pdf.doing.remove_watermarks", "removing watermarks"),
+    ("pdf.doing.turn_object", "turning the object"),
 ];
 
 pub(super) const ZH_CN: &[(&str, &str)] = &[
@@ -122,4 +123,5 @@ pub(super) const ZH_CN: &[(&str, &str)] = &[
     ("pdf.doing.page_numbers", "添加页码"),
     ("pdf.doing.watermark", "添加水印"),
     ("pdf.doing.remove_watermarks", "移除水印"),
+    ("pdf.doing.turn_object", "旋转对象"),
 ];

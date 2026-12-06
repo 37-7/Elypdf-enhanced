@@ -219,6 +219,7 @@ impl Worker {
             }
             tag::ANNOTS => return self.mupdf.annots(&self.record(id)?.open, ask.u64()? as usize),
             tag::PAGE_NUMBERS | tag::WATERMARK | tag::DROP_MARKED | tag::REMOVE_WATERMARKS => self.overlay(kind, id, ask)?,
+            tag::WATERMARK_SCAN => return self.mupdf.watermark_scan(&self.record(id)?.open),
             tag::OUTLINE_EDIT => {
                 let json = ask.str()?;
                 self.edited(id, |mupdf, doc| mupdf.outline_edit(doc, &json))?

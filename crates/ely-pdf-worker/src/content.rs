@@ -42,6 +42,7 @@ unsafe extern "C" {
     fn ely_watermark(ctx: *mut Context, doc: *mut Document, spec: *const c_char) -> c_int;
     fn ely_drop_marked(ctx: *mut Context, doc: *mut Document, key: *const c_char) -> c_int;
     fn ely_remove_watermarks(ctx: *mut Context, doc: *mut Document, spec: *const c_char) -> c_int;
+    fn ely_watermark_scan(ctx: *mut Context, doc: *mut Document, data: *mut *mut u8, len: *mut usize) -> c_int;
     fn ely_place(
         ctx: *mut Context,
         doc: *mut Document,
@@ -127,6 +128,11 @@ impl Mupdf {
     pub fn remove_watermarks(&self, doc: &Open, spec: &str) -> io::Result<()> {
         let spec = text(spec)?;
         checked(unsafe { ely_remove_watermarks(self.ctx, doc.0, spec.as_ptr()) }).map(|_| ())
+    }
+
+    /// What the document holds that looks like a watermark; JSON.
+    pub fn watermark_scan(&self, doc: &Open) -> io::Result<Vec<u8>> {
+        self.owned(|data, len| unsafe { ely_watermark_scan(self.ctx, doc.0, data, len) })
     }
 
     /// Writes `w` on page `at`; a positive `scale` only previews.
