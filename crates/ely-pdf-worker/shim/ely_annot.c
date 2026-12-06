@@ -56,12 +56,17 @@ static const char *text_of(fz_context *ctx, fz_json *spec, const char *key)
 	return text ? text->u.string : NULL;
 }
 
-/* An annotation's inside colour, or -1 when it has none. */
+/* An annotation's inside colour, or -1 when it has none or will not say.
+   Reading an annotation must never fail as a whole, so every lookup here
+   swallows what it cannot read. */
 static int interior_of(fz_context *ctx, pdf_annot *annot)
 {
 	float c[4], k;
-	int n;
-	pdf_annot_interior_color(ctx, annot, &n, c);
+	int n = 0;
+	fz_try(ctx)
+		pdf_annot_interior_color(ctx, annot, &n, c);
+	fz_catch(ctx)
+		return -1;
 	if (n == 1)
 		c[1] = c[2] = c[0];
 	else if (n == 4)
@@ -74,15 +79,33 @@ static int interior_of(fz_context *ctx, pdf_annot *annot)
 	return ((int)(c[0] * 255 + 0.5f) << 16) | ((int)(c[1] * 255 + 0.5f) << 8) | (int)(c[2] * 255 + 0.5f);
 }
 
+/* An annotation's border width; one that will not say reads as 1. */
+static float width_of(fz_context *ctx, pdf_annot *annot)
+{
+	float w = 1.0f;
+	fz_try(ctx)
+		w = pdf_annot_border_width(ctx, annot);
+	fz_catch(ctx)
+		w = 1.0f;
+	return w;
+}
+
 /* The border's dash: 0 solid, 1 dashed, 2 dotted. */
 static int dash_of(fz_context *ctx, pdf_annot *annot)
 {
-	pdf_obj *bs = pdf_dict_get(ctx, pdf_annot_obj(ctx, annot), PDF_NAME(BS));
-	pdf_obj *list = bs ? pdf_dict_get(ctx, bs, PDF_NAME(D)) : NULL;
-	if (!list || pdf_array_len(ctx, list) < 2)
-		return 0;
-	/* A dash at least as long as the gap is a dash; shorter, a dot. */
-	return pdf_array_get_real(ctx, list, 0) < pdf_annot_border_width(ctx, annot) * 1.5f ? 2 : 1;
+	pdf_obj *bs, *list;
+	int kind = 0;
+	fz_try(ctx)
+	{
+		bs = pdf_dict_get(ctx, pdf_annot_obj(ctx, annot), PDF_NAME(BS));
+		list = bs ? pdf_dict_get(ctx, bs, PDF_NAME(D)) : NULL;
+		if (list && pdf_array_len(ctx, list) >= 2)
+			/* A dash at least as long as the gap is a dash; shorter, a dot. */
+			kind = pdf_array_get_real(ctx, list, 0) < width_of(ctx, annot) * 1.5f ? 2 : 1;
+	}
+	fz_catch(ctx)
+		kind = 0;
+	return kind;
 }
 
 /* The border's dash pattern; an empty one is solid. */
@@ -398,6 +421,66 @@ pdf_annot *ely_find_annot(fz_context *ctx, pdf_page *page, int id, int widget)
 	fz_throw(ctx, FZ_ERROR_ARGUMENT, "no %s %d on the page", widget ? "field" : "annotation", id);
 }
 
+/* The four optional changes, each on its own: one that does not suit the
+   annotation must not lose the changes that do. */
+static int try_inside(fz_context *ctx, pdf_annot *annot, int inside)
+{
+	int ok = 0;
+	fz_try(ctx)
+	{
+		if (inside < 0)
+			pdf_set_annot_interior_color(ctx, annot, 0, NULL);
+		else
+		{
+			float rgb[3] = { (inside >> 16) / 255.0f, ((inside >> 8) & 255) / 255.0f, (inside & 255) / 255.0f };
+			pdf_set_annot_interior_color(ctx, annot, 3, rgb);
+		}
+		ok = 1;
+	}
+	fz_catch(ctx)
+		ok = 0;
+	return ok;
+}
+
+static int try_width(fz_context *ctx, pdf_annot *annot, float width)
+{
+	int ok = 0;
+	fz_try(ctx)
+	{
+		pdf_set_annot_border_width(ctx, annot, width);
+		ok = 1;
+	}
+	fz_catch(ctx)
+		ok = 0;
+	return ok;
+}
+
+static int try_dash(fz_context *ctx, pdf_annot *annot, int kind, float width)
+{
+	int ok = 0;
+	fz_try(ctx)
+	{
+		set_dash(ctx, annot, kind, width);
+		ok = 1;
+	}
+	fz_catch(ctx)
+		ok = 0;
+	return ok;
+}
+
+static int try_turn(fz_context *ctx, pdf_annot *annot, int quarter)
+{
+	int ok = 0;
+	fz_try(ctx)
+	{
+		rotate_annot(ctx, annot, quarter);
+		ok = 1;
+	}
+	fz_catch(ctx)
+		ok = 0;
+	return ok;
+}
+
 /* Sets an annotation's colour, contents, inside, border or turn, in one
    step. */
 int ely_change_annot(fz_context *ctx, fz_document *doc, int number, int id, const char *json)
@@ -415,7 +498,7 @@ int ely_change_annot(fz_context *ctx, fz_document *doc, int number, int id, cons
 		pdf_annot *annot;
 		fz_json *spec, *fill, *width, *dash, *rotate;
 		const char *contents;
-		int color;
+		int color, applied = 0;
 		pdf = ely_pdf_of(ctx, doc);
 		page = pdf_load_page(ctx, pdf, number);
 		annot = ely_find_annot(ctx, page, id, 0);
@@ -435,26 +518,23 @@ int ely_change_annot(fz_context *ctx, fz_document *doc, int number, int id, cons
 		{
 			float rgb[3] = { (color >> 16) / 255.0f, ((color >> 8) & 255) / 255.0f, (color & 255) / 255.0f };
 			pdf_set_annot_color(ctx, annot, 3, rgb);
+			applied++;
 		}
 		if (contents)
-			pdf_set_annot_contents(ctx, annot, contents);
-		if (fill)
 		{
-			int inside = (int)fill->u.number;
-			if (inside < 0)
-				pdf_set_annot_interior_color(ctx, annot, 0, NULL);
-			else
-			{
-				float rgb[3] = { (inside >> 16) / 255.0f, ((inside >> 8) & 255) / 255.0f, (inside & 255) / 255.0f };
-				pdf_set_annot_interior_color(ctx, annot, 3, rgb);
-			}
+			pdf_set_annot_contents(ctx, annot, contents);
+			applied++;
 		}
-		if (width)
-			pdf_set_annot_border_width(ctx, annot, (float)width->u.number);
-		if (dash)
-			set_dash(ctx, annot, (int)dash->u.number, width ? (float)width->u.number : pdf_annot_border_width(ctx, annot));
-		if (rotate)
-			rotate_annot(ctx, annot, ((int)rotate->u.number) & 3);
+		if (fill && try_inside(ctx, annot, (int)fill->u.number))
+			applied++;
+		if (width && try_width(ctx, annot, (float)width->u.number))
+			applied++;
+		if (dash && try_dash(ctx, annot, (int)dash->u.number, width ? (float)width->u.number : width_of(ctx, annot)))
+			applied++;
+		if (rotate && try_turn(ctx, annot, ((int)rotate->u.number) & 3))
+			applied++;
+		if (!applied)
+			fz_throw(ctx, FZ_ERROR_ARGUMENT, "no change");
 		pdf_update_annot(ctx, annot);
 		pdf_end_operation(ctx, pdf);
 	}
@@ -529,7 +609,7 @@ static void write_annot(fz_context *ctx, fz_output *out, pdf_annot *annot)
 	fz_write_string(ctx, out, ",\"icon\":");
 	ely_json_string(ctx, out, pdf_annot_has_icon_name(ctx, annot) ? pdf_annot_icon_name(ctx, annot) : "");
 	/* The border and the inside, as the panel shows them. */
-	fz_write_printf(ctx, out, ",\"width\":%g,\"dash\":%d,\"fill\":%d", pdf_annot_border_width(ctx, annot), dash_of(ctx, annot),
+	fz_write_printf(ctx, out, ",\"width\":%g,\"dash\":%d,\"fill\":%d", width_of(ctx, annot), dash_of(ctx, annot),
 		interior_of(ctx, annot));
 	/* Each marked line: a click between lines misses. */
 	fz_write_string(ctx, out, ",\"quads\":[");
