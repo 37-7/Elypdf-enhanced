@@ -122,16 +122,24 @@ impl EditPanel {
             return;
         }
         self.fonts_asked = true;
-        let paths = crate::fonts::files();
-        crate::logs::note(&format!("fonts: {} files to read", paths.len()));
+        // A cap keeps the request small; the first families are the common ones.
+        let paths: Vec<String> = crate::fonts::files().into_iter().take(1500).collect();
+        log::info!("fonts: {} files to read", paths.len());
         let panel = cx.weak_entity();
         view.update(cx, |view, cx| {
             view.off(
                 move |worker| worker.font_names(&paths),
                 move |_, done, cx| {
+                    match &done {
+                        Ok(families) => log::info!("fonts: {} families read", families.len()),
+                        Err(error) => log::warn!("fonts: the list failed ({error:?})"),
+                    }
                     let families = done.unwrap_or_default();
                     let _ = panel.update(cx, |panel, cx| {
-                        crate::logs::note(&format!("fonts: {} families read", families.len()));
+                        if families.is_empty() {
+                            // An empty list is not an answer: ask again next look.
+                            panel.fonts_asked = false;
+                        }
                         panel.fonts = Some(Arc::new(families));
                         cx.notify();
                     });

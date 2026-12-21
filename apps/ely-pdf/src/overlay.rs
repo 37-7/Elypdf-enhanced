@@ -188,6 +188,13 @@ impl Viewer {
 
     /// Draws what the dialog asked for, in one step each.
     fn go_overlay(&mut self, cx: &mut Context<Self>) {
+        // A watermark with no words has nothing to draw.
+        if let Some(Overlay::Mark { text, .. }) = &self.overlay {
+            if text.read(cx).text().is_empty() {
+                let said = Self::text(cx, "pdf.mark.need_text", &[]);
+                return self.toast(said, ely_gpui_component::primitives::Severity::Warning, cx);
+            }
+        }
         let Some(overlay) = self.overlay.take() else {
             return;
         };
