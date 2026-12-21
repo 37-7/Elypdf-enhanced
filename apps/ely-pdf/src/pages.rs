@@ -1,4 +1,4 @@
-//! Only the pages on screen, drawn in tiles (PDF-01, PERF-05).
+﻿//! Only the pages on screen, drawn in tiles (PDF-01, PERF-05).
 
 use std::{sync::Arc, time::Duration};
 
@@ -236,6 +236,7 @@ impl PdfView {
             keys.filter(|(key, _)| !self.tiles.contains_key(key) && !self.failed.contains(key)).collect()
         };
         let ahead = self.ahead(sf);
+
         let mut wanted = missing(&showing);
         if wanted.is_empty() {
             if let Some(since) = self.filling.take() {
@@ -246,7 +247,16 @@ impl PdfView {
         } else {
             self.filling.get_or_insert_with(std::time::Instant::now);
         }
-        self.lit.begin();
+        // Tiles of pages far off screen are let go: a long document stays light.
+        {
+            let keep: Vec<usize> = showing.iter().chain(ahead.iter()).map(|s| s.place.page).collect();
+            let stale: Vec<TileKey> = self.tiles.keys().filter(|key| !keep.contains(&key.page)).cloned().collect();
+            for key in stale {
+                if let Some(image) = self.tiles.remove(&key) {
+                    self.retired.push(image);
+                }
+            }
+        }        self.lit.begin();
         let pages: Vec<(Placed, Vec<AnyElement>)> = showing
             .iter()
             .map(|s| {
@@ -545,3 +555,4 @@ mod tests {
         assert_eq!(span(0.0, 9000.0, 1.0, 2000), 0..=3, "the page ends first");
     }
 }
+
