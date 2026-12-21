@@ -9,9 +9,10 @@ use ely_gpui_component::{
 };
 use ely_office::{Closing as _, Tabs as _};
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, Hsla, IntoElement, ParentElement as _, SharedString,
-    Styled as _, Window, div, rgb,
+    AnyElement, App, AppContext as _, Context, Entity, Hsla, IntoElement, ParentElement as _, RenderImage,
+    SharedString, Styled as _, Window, div, img, px, rgb,
 };
+use std::sync::Arc;
 use serde_json::{Map, Value, json};
 
 use crate::viewer::Viewer;
@@ -33,7 +34,19 @@ pub enum Overlay {
         suffix: Entity<TextInput>,
     },
     /// A text watermark over the pages.
-    Mark { tab: u64, pages: Option<Vec<usize>>, text: Entity<TextInput>, size: f32, rgb: u32, alpha: f32, angle: f32 },
+    Mark {
+        tab: u64,
+        pages: Option<Vec<usize>>,
+        text: Entity<TextInput>,
+        size: f32,
+        rgb: u32,
+        alpha: f32,
+        angle: f32,
+        /// The page the preview shows.
+        page: usize,
+        /// Its picture, as the reader sees it.
+        preview: Option<Arc<RenderImage>>,
+    },
     /// Taking watermarks off: what was found, and what is chosen.
     Remove {
         tab: u64,
@@ -46,6 +59,8 @@ pub enum Overlay {
         ours: bool,
         /// One choice a repeated object.
         repeat: Vec<bool>,
+        /// One picture a repeated object, cut from its first page.
+        pictures: Vec<Option<Arc<RenderImage>>>,
     },
 }
 
@@ -127,8 +142,55 @@ impl Viewer {
         let picked: Vec<usize> = view.read(cx).picked.iter().copied().collect();
         let pages = (!picked.is_empty()).then_some(picked);
         let text = cx.new(|cx| TextInput::new(window, cx));
-        self.overlay = Some(Overlay::Mark { tab, pages, text, size: 48.0, rgb: 0x808080, alpha: 0.3, angle: 45.0 });
+        self.overlay = Some(Overlay::Mark {
+            tab,
+            pages,
+            text,
+            size: 48.0,
+            rgb: 0x808080,
+            alpha: 0.3,
+            angle: 45.0,
+            page: view.read(cx).current,
+            preview: None,
+        });
         cx.notify();
+        self.show_mark_page(cx);
+    }
+
+    /// Draws the page the watermark dialog previews.
+    fn show_mark_page(&mut self, cx: &mut Context<Self>) {
+        let (tab, page) = match self.overlay.as_ref() {
+            Some(Overlay::Mark { tab, page, .. }) => (*tab, *page),
+            _ => return,
+        };
+        let Some(view) = self.tab(tab).map(|tab| tab.view.clone()) else {
+            return;
+        };
+        let (doc, rotate, size) = {
+            let read = view.read(cx);
+            (read.doc, read.rotate, read.sizes.get(page).copied().unwrap_or((612.0, 792.0)))
+        };
+        let now = crate::layout::turned(size, rotate);
+        let scale = 240.0 / now.0.max(1.0);
+        let tile = [0, 0, (now.0 * scale).ceil() as i32, (now.1 * scale).ceil() as i32];
+        let host = cx.weak_entity();
+        view.update(cx, |view, cx| {
+            view.off(
+                move |worker| worker.render(doc, page, (scale, rotate), tile),
+                move |_, painted, cx| {
+                    let image = painted.ok().and_then(|drawn| crate::pages::picture((tile[2] as u32, tile[3] as u32), drawn.bgra));
+                    let _ = host.update(cx, |viewer, cx| {
+                        if let Some(Overlay::Mark { preview, page: shown, .. }) = viewer.overlay.as_mut() {
+                            if *shown == page {
+                                *preview = image;
+                            }
+                        }
+                        cx.notify();
+                    });
+                },
+                cx,
+            );
+        });
     }
 
     /// Asks what to take off, after looking at what is there.
@@ -136,7 +198,7 @@ impl Viewer {
         let Some(tab) = self.core.active() else {
             return self.no_document(cx);
         };
-        self.overlay = Some(Overlay::Remove { tab, scanning: true, found: None, annots: true, layers: true, ours: true, repeat: Vec::new() });
+        self.overlay = Some(Overlay::Remove { tab, scanning: true, found: None, annots: true, layers: true, ours: true, repeat: Vec::new(), pictures: Vec::new() });
         cx.notify();
         self.scan_watermarks(cx);
     }
@@ -161,7 +223,7 @@ impl Viewer {
                 move |worker| worker.watermark_scan(doc),
                 move |_, done, cx| {
                     let _ = host.update(cx, |viewer, cx| {
-                        if let Some(Overlay::Remove { scanning, found, repeat, .. }) = viewer.overlay.as_mut() {
+                        if let Some(Overlay::Remove { scanning, found, repeat, pictures, .. }) = viewer.overlay.as_mut() {
                             *scanning = false;
                             match done {
                                 Ok(list) => {
@@ -173,6 +235,7 @@ impl Viewer {
                                         list.repeat.len()
                                     ));
                                     *repeat = vec![true; list.repeat.len()];
+                                    *pictures = vec![None; list.repeat.len()];
                                     *found = Some(list);
                                 }
                                 Err(error) => crate::logs::note(&format!("watermarks: the scan failed ({:?})", error.kind())),
@@ -184,6 +247,53 @@ impl Viewer {
                 cx,
             );
         });
+        self.render_repeats(cx);
+    }
+
+    /// Cuts a picture of each repeated object from its first page, so the
+    /// reader can see what is about to go.
+    fn render_repeats(&mut self, cx: &mut Context<Self>) {
+        let (tab, list) = match self.overlay.as_ref() {
+            Some(Overlay::Remove { tab, found: Some(list), .. }) => (*tab, list.repeat.clone()),
+            _ => return,
+        };
+        let Some(view) = self.tab(tab).map(|tab| tab.view.clone()) else {
+            return;
+        };
+        for (at, one) in list.into_iter().enumerate() {
+            let page = one.pages.first().copied().unwrap_or(0);
+            let rect = one.rect;
+            let doc = view.read(cx).doc;
+            let w = (rect[2] - rect[0]).abs().max(1.0);
+            let h = (rect[3] - rect[1]).abs().max(1.0);
+            let scale = (160.0 / w).min(160.0 / h).clamp(0.05, 4.0);
+            let tile = [
+                (rect[0] * scale).floor() as i32,
+                (rect[1] * scale).floor() as i32,
+                (w * scale).ceil() as i32,
+                (h * scale).ceil() as i32,
+            ];
+            let host = cx.weak_entity();
+            view.update(cx, |view, cx| {
+                view.off(
+                    move |worker| worker.render(doc, page, (scale, 0), tile),
+                    move |_, painted, cx| {
+                        let image = painted.ok().and_then(|drawn| {
+                            crate::pages::picture((tile[2].max(1) as u32, tile[3].max(1) as u32), drawn.bgra)
+                        });
+                        let _ = host.update(cx, |viewer, cx| {
+                            if let Some(Overlay::Remove { pictures, .. }) = viewer.overlay.as_mut() {
+                                if let Some(slot) = pictures.get_mut(at) {
+                                    *slot = image;
+                                }
+                            }
+                            cx.notify();
+                        });
+                    },
+                    cx,
+                );
+            });
+        }
     }
 
     /// Draws what the dialog asked for, in one step each.
@@ -216,7 +326,7 @@ impl Viewer {
                 spec.insert("suffix".into(), json!(suffix.read(cx).text().to_string()));
                 (tab, "pdf.doing.page_numbers", Value::Object(spec))
             }
-            Overlay::Mark { tab, pages, text, size, rgb, alpha, angle } => {
+            Overlay::Mark { tab, pages, text, size, rgb, alpha, angle, .. } => {
                 let mut spec = Map::new();
                 if let Some(pages) = pages {
                     spec.insert("pages".into(), json!(pages));
@@ -384,7 +494,7 @@ impl Viewer {
                             .on_click(move |_, _, cx| this.update(cx, |viewer, cx| viewer.go_overlay(cx)))
                     })
             }
-            Overlay::Mark { text, size, rgb: tint, alpha, angle, .. } => {
+            Overlay::Mark { text, size, rgb: tint, alpha, angle, preview, .. } => {
                 let sized = NumberInput::new("pdf-mark-size", f64::from(*size))
                     .range(6.0, 400.0)
                     .label(label("pdf.mark.size"))
@@ -441,13 +551,20 @@ impl Viewer {
                     .item(label("pdf.mark.alpha"), faded)
                     .item(label("pdf.text.color"), color);
                 let go = label("pdf.mark.go");
-                Card::new("pdf-mark", label("pdf.mark.wm_title"), dismiss).child(rows).action(ely_office::cancel(cx)).action(move |_| {
-                    Button::new("pdf-mark-go", go)
-                        .variant(ButtonVariant::Primary)
-                        .on_click(move |_, _, cx| this.update(cx, |viewer, cx| viewer.go_overlay(cx)))
-                })
+                let mut top = div().flex().gap_3().items_start();
+                if let Some(picture) = preview.clone() {
+                    top = top.child(div().flex_none().child(img(picture).max_w(px(260.0))));
+                }
+                Card::new("pdf-mark", label("pdf.mark.wm_title"), dismiss)
+                    .child(top.child(div().flex_1().min_w_0().child(rows)))
+                    .action(ely_office::cancel(cx))
+                    .action(move |_| {
+                        Button::new("pdf-mark-go", go)
+                            .variant(ButtonVariant::Primary)
+                            .on_click(move |_, _, cx| this.update(cx, |viewer, cx| viewer.go_overlay(cx)))
+                    })
             }
-            Overlay::Remove { scanning, found, annots, layers, ours, repeat, .. } => {
+            Overlay::Remove { scanning, found, annots, layers, ours, repeat, pictures, .. } => {
                 let mut rows = div().flex().flex_col().gap_2();
                 match found {
                     None => rows = rows.child(div().text_sm().child(label(if *scanning { "pdf.mark.scan" } else { "pdf.mark.none_found" }))),
@@ -496,7 +613,7 @@ impl Viewer {
                             let text = Viewer::text(cx, "pdf.mark.repeat", &[("kind", &kind), ("pages", &pages_of(one.pages.iter().copied()))]);
                             let changed = this.clone();
                             let on = repeat.get(at).copied().unwrap_or(true);
-                            rows = rows.child(Checkbox::new(SharedString::from(format!("pdf-remove-repeat-{at}")), on).label(text).on_change(move |on, _, cx| {
+                            let boxed = Checkbox::new(SharedString::from(format!("pdf-remove-repeat-{at}")), on).label(text).on_change(move |on, _, cx| {
                                 changed.update(cx, |viewer, _| {
                                     if let Some(Overlay::Remove { repeat, .. }) = viewer.overlay.as_mut() {
                                         if let Some(slot) = repeat.get_mut(at) {
@@ -504,7 +621,13 @@ impl Viewer {
                                         }
                                     }
                                 })
-                            }));
+                            });
+                            // What it looks like, cut from its first page.
+                            let mut row = div().flex().items_center().gap_2().child(boxed);
+                            if let Some(picture) = pictures.get(at).and_then(|slot| slot.clone()) {
+                                row = row.child(div().flex_none().child(img(picture).max_w(px(120.0)).max_h(px(120.0))));
+                            }
+                            rows = rows.child(row);
                         }
                     }
                 }

@@ -1,4 +1,4 @@
-//! Linux: the desktop portal's print dialog, over D-Bus.
+﻿//! Linux: the desktop portal's print dialog, over D-Bus.
 
 use std::{
     collections::HashMap,
@@ -39,7 +39,7 @@ mod sheets;
 use crate::settings::Sides;
 
 /// Shows the portal's print dialog for `pdf`; false when cancelled.
-pub async fn print_pdf(pdf: &Path, sides: Sides) -> anyhow::Result<bool> {
+pub async fn print_pdf(pdf: &Path, sides: Sides, paper_choice: crate::print::Paper) -> anyhow::Result<bool> {
     // Tests read the job saved to a file.
     if let Some(to) = crate::env::value("ELY_PRINT_TO") {
         std::fs::copy(pdf, &to).with_context(|| format!("the print job to {to}"))?;
@@ -50,7 +50,7 @@ pub async fn print_pdf(pdf: &Path, sides: Sides) -> anyhow::Result<bool> {
         let pdf = pdf.to_owned();
         super::off(move || sizes(&pdf)).await?
     };
-    let paper = super::paper_for(&sizes).ok_or_else(|| anyhow!("{} has no pages", pdf.display()))?;
+    let paper = paper_choice.points().or_else(|| super::paper_for(&sizes)).ok_or_else(|| anyhow!("{} has no pages", pdf.display()))?;
     log::info!("print: paper {}x{} points", paper.0, paper.1);
     let bus = Connection::session().await.context("no session bus for the print portal")?;
     let portal = Proxy::new(&bus, DESKTOP, PORTAL, "org.freedesktop.portal.Print").await?;
@@ -137,7 +137,7 @@ fn page_setup((width, height): (f64, f64)) -> Options {
     let form = FORMS.iter().find(|(.., across, down)| super::holds((points(*across), points(*down)), page));
     let (name, label) = match form {
         Some((name, _, label, ..)) => (name.to_string(), label.to_string()),
-        None => (format!("custom_{short:.0}x{long:.0}mm"), format!("{short:.0} × {long:.0} mm")),
+        None => (format!("custom_{short:.0}x{long:.0}mm"), format!("{short:.0} 脳 {long:.0} mm")),
     };
     let orientation = if width > height { "landscape" } else { "portrait" };
     let mut setup = Options::from([
@@ -226,3 +226,4 @@ mod tests {
         assert_eq!(sizes(&pdf).expect("reads"), [(595.0, 842.0), (842.0, 595.0), (100.0, 50.0), (1190.0, 1684.0)]);
     }
 }
+

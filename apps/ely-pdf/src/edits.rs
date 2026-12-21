@@ -182,8 +182,13 @@ impl PdfView {
         self.text.clear();
         self.asking_text.clear();
         self.thumbs_failed.clear();
-        // Indices shift with any edit; aims start over.
-        (self.layers, self.aim, self.drag) = (Default::default(), None, None);
+        // Indices shift with any edit; aims start over. An annotation's id is
+        // an object number, so the panel stays on it after its own change.
+        let keep = match self.aim {
+            Some(crate::content::Aim::Note(crate::annotate::Pick::Annot { .. })) => self.aim,
+            _ => None,
+        };
+        (self.layers, self.aim, self.drag) = (Default::default(), keep, None);
         (self.notes, self.sketch, self.marking, self.form_names) = (Default::default(), None, None, None);
         self.links.clear();
         (self.files, self.mark_pick) = (None, None);

@@ -78,9 +78,9 @@ impl Viewer {
         self.ask_print(window, cx);
     }
 
-    pub(crate) fn print(&mut self, id: u64, cx: &mut Context<Self>) {
+    pub(crate) fn print(&mut self, id: u64, paper: ely_platform::print::Paper, cx: &mut Context<Self>) {
         if !self.settled(id, cx) {
-            return self.when_settled(id, move |viewer, _, cx| viewer.print(id, cx));
+            return self.when_settled(id, move |viewer, _, cx| viewer.print(id, paper, cx));
         }
         let Some(tab) = self.tab(id) else {
             return;
@@ -97,7 +97,7 @@ impl Viewer {
                 Ok(()) => {
                     crate::logs::note(&format!("print: the copy is ready after {} ms; the system dialog opens", began.elapsed().as_millis()));
                     // The system's own dialog at once: no pages drawn first.
-                    ely_office::print_direct(printing, cx)
+                    ely_office::print_direct_with(printing, paper, cx)
                 }
                 Err(error) => viewer.failed("pdf.doing.print", &error, cx),
             },

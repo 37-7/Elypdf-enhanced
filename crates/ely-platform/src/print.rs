@@ -1,7 +1,32 @@
-//! Prints a PDF through the system print dialog.
+﻿//! Prints a PDF through the system print dialog.
 
 #[cfg(target_os = "linux")]
 mod linux;
+/// A paper the reader picks, or the one the page asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Paper {
+    #[default]
+    Auto,
+    A4,
+    A3,
+    A5,
+    Letter,
+    Legal,
+}
+
+impl Paper {
+    /// The size in points, short side first; none for the page's own.
+    pub fn points(self) -> Option<(f64, f64)> {
+        Some(match self {
+            Paper::Auto => return None,
+            Paper::A4 => (595.28, 841.89),
+            Paper::A3 => (841.89, 1190.55),
+            Paper::A5 => (419.53, 595.28),
+            Paper::Letter => (612.0, 792.0),
+            Paper::Legal => (612.0, 1008.0),
+        })
+    }
+}
 #[cfg(target_os = "macos")]
 mod mac;
 #[cfg(windows)]
@@ -65,3 +90,4 @@ mod tests {
         assert_eq!(paper_for(&[]), None);
     }
 }
+

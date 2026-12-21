@@ -282,6 +282,7 @@ fn row_of(view: &Entity<PdfView>, pages: Range<usize>, width: f32, cx: &App) -> 
         .h(px(Side::row_height(width)))
         .flex()
         .items_start()
+        .justify_center()
         .gap(px(GAP))
         .px_1()
         .children(pages.map(|page| cell(view, page, width, cx)))

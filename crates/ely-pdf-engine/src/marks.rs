@@ -1,4 +1,4 @@
-//! Annotations and form fields: read, add, change (PDF-05, PDF-06).
+﻿//! Annotations and form fields: read, add, change (PDF-05, PDF-06).
 
 use std::io;
 
@@ -41,6 +41,9 @@ pub struct AnnotChange {
     pub dash: Option<u8>,
     /// Quarter turns about the centre.
     pub rotate: Option<u8>,
+    /// Shifts it by these page points.
+    pub dx: Option<f32>,
+    pub dy: Option<f32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -297,6 +300,12 @@ impl Worker {
         if let Some(rotate) = change.rotate {
             spec["rotate"] = json!(rotate);
         }
+        if let Some(dx) = change.dx {
+            spec["dx"] = json!(dx);
+        }
+        if let Some(dy) = change.dy {
+            spec["dy"] = json!(dy);
+        }
         self.on_object(tag::CHANGE_ANNOT, doc, page, id, &spec.to_string())
     }
 
@@ -337,7 +346,7 @@ mod tests {
 
     #[test]
     fn a_slanted_quad_holds_its_inside_and_not_its_box_corners() {
-        // A line of text tilted 45°: ul, ur, ll, lr.
+        // A line of text tilted 45掳: ul, ur, ll, lr.
         let quad = [10.0, 0.0, 20.0, 10.0, 0.0, 10.0, 10.0, 20.0];
         assert!(in_quad(&quad, (10.0, 10.0)), "the middle");
         assert!(!in_quad(&quad, (1.0, 1.0)), "a corner of the bounding box");
@@ -354,3 +363,4 @@ mod tests {
         assert!(in_quad(&far, (10006.0, 10004.5)), "a thin quad far out");
     }
 }
+

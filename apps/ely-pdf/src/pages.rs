@@ -325,7 +325,17 @@ impl PdfView {
                         _ if text_tool => view.select_from(event.position, cx),
                         // Reading: text is picked, a note clicked, blank paper taken by the hand.
                         crate::content::Tool::Read if over || unread => view.select_from(event.position, cx),
-                        crate::content::Tool::Read if note.is_some() => view.click(note.expect("just tested"), cx),
+                        crate::content::Tool::Read if note.is_some() => {
+                            let at = note.expect("just tested");
+                            view.click(at, cx);
+                            // The same press can carry the note: the panel opens either way.
+                            if let Some(crate::content::Aim::Note(crate::annotate::Pick::Annot { page, id })) = view.aim {
+                                if page == at.0 {
+                                    let (x, y) = at.1;
+                                    view.note_drag = Some((page, id, (x, y), (x, y)));
+                                }
+                            }
+                        }
                         crate::content::Tool::Read => {
                             view.grab_at(event.position, false);
                             cx.notify();
@@ -364,6 +374,18 @@ impl PdfView {
                     if view.grab.is_some_and(|grab| !grab.auto) {
                         return view.drag_page(event.position);
                     }
+                    if let Some((held, id, from, _)) = view.note_drag {
+                        if event.dragging() {
+                            if let Some((page, now)) = view.page_at(event.position) {
+                                if page == held {
+                                    view.note_drag = Some((held, id, from, now));
+                                    cx.notify();
+                                }
+                            }
+                            return;
+                        }
+                        view.note_drag = None;
+                    }
                     if event.dragging() {
                         return match view.tool {
                             _ if view.picking => view.select_to(event.position, cx),
@@ -383,6 +405,24 @@ impl PdfView {
             .on_mouse_down(MouseButton::Right, move |event, _, cx| right.update(cx, |view, cx| view.point_menu(event.position, cx)))
             .on_mouse_up(MouseButton::Left, move |event, _, cx| {
                 up.update(cx, |view, cx| {
+                    if let Some((page, id, from, now)) = view.note_drag.take() {
+                        let (dx, dy) = (now.0 - from.0, now.1 - from.1);
+                        if dx.abs() + dy.abs() > 2.0 {
+                            view.edit(
+                                "pdf.doing.move_note",
+                                move |w, doc| {
+                                    w.change_annot(
+                                        doc,
+                                        page,
+                                        id,
+                                        &ely_pdf_engine::AnnotChange { dx: Some(dx), dy: Some(dy), ..Default::default() },
+                                    )
+                                },
+                                cx,
+                            );
+                            return;
+                        }
+                    }
                     if view.grab.is_some() {
                         return view.let_go();
                     }

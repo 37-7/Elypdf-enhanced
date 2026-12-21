@@ -1,4 +1,4 @@
-//! macOS: PDFKit's print operation and panel.
+﻿//! macOS: PDFKit's print operation and panel.
 
 use std::{ffi::c_void, path::Path};
 
@@ -14,7 +14,7 @@ unsafe extern "C" {
 }
 
 /// Shows the print panel for `pdf`; false when cancelled.
-pub async fn print_pdf(pdf: &Path, sides: Sides) -> anyhow::Result<bool> {
+pub async fn print_pdf(pdf: &Path, sides: Sides, paper_choice: crate::print::Paper) -> anyhow::Result<bool> {
     use objc2::{AllocAnyThread, MainThreadMarker};
     use objc2_app_kit::{NSPaperOrientation, NSPrintJobSavingURL, NSPrintSaveJob};
     use objc2_foundation::{NSCopying, NSSize, NSString, NSURL};
@@ -36,7 +36,7 @@ pub async fn print_pdf(pdf: &Path, sides: Sides) -> anyhow::Result<bool> {
             }
         })
         .collect();
-    let (width, height) = super::paper_for(&sizes).ok_or_else(|| anyhow::anyhow!("{} has no pages", pdf.display()))?;
+    let (width, height) = paper_choice.points().or_else(|| super::paper_for(&sizes)).ok_or_else(|| anyhow::anyhow!("{} has no pages", pdf.display()))?;
     let paper = NSSize::new(width, height);
     if let Some(scale) = crate::env::value("ELY_PRINT_SHARED_SCALE") {
         // Tests start from a shared scale the copy must undo.
@@ -126,3 +126,4 @@ mod tests {
         assert_eq!(duplex(&info), own, "the printer's own stays");
     }
 }
+

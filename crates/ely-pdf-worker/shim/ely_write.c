@@ -251,6 +251,10 @@ static void draw_laid(fz_context *ctx, pdf_document *pdf, pdf_page *page, laid *
 			fz_point o = line_origin(l, line);
 			/* No italic face: a slant in the text space. */
 			fz_matrix tm = fz_concat(fz_make_matrix(1, 0, l->p.fake_italic ? 0.2f : 0, -1, o.x, o.y), to_user);
+			/* A matrix that is not a number would write "nan" and spoil the page. */
+			if (!isfinite(tm.a) || !isfinite(tm.b) || !isfinite(tm.c) || !isfinite(tm.d) || !isfinite(tm.e) || !isfinite(tm.f)
+				|| !isfinite(a->size) || !isfinite(l->wide[line]))
+				fz_throw(ctx, FZ_ERROR_GENERIC, "a text position that is not a number");
 			fz_append_printf(ctx, buf, "BT %s/%s %g Tf %g %g %g rg %g %g %g %g %g %g Tm <", l->p.fake_bold ? "2 Tr " : "",
 				name, a->size, r, g, b, tm.a, tm.b, tm.c, tm.d, tm.e, tm.f);
 			for (i = l->from[line]; i < l->to[line]; i++)

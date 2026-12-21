@@ -54,8 +54,8 @@ pub enum Ask {
     Rotate { tab: u64, by: i32, scope: Scope, from: usize, to: usize, which: Which },
     /// Pages to insert around page `at`: blank ones, or a file's.
     Insert { tab: u64, at: usize, before: bool, count: usize, file: bool },
-    /// Pages to print.
-    Print { tab: u64, scope: Scope, from: usize, to: usize, which: Which },
+    /// Pages to print, on which paper.
+    Print { tab: u64, scope: Scope, from: usize, to: usize, which: Which, paper: ely_platform::print::Paper },
     /// Pages to extract, and whether they go afterwards.
     Extract { tab: u64, scope: Scope, from: usize, to: usize, which: Which, remove: bool },
 }
@@ -320,13 +320,13 @@ impl Viewer {
             let read = view.read(cx);
             (read.current, read.sizes.len().saturating_sub(1))
         };
-        self.ask = Some(Ask::Print { tab, scope: Scope::All, from: current, to: last, which: Which::All });
+        self.ask = Some(Ask::Print { tab, scope: Scope::All, from: current, to: last, which: Which::All, paper: ely_platform::print::Paper::Auto });
         cx.notify();
     }
 
     /// Prints what the dialog chose; a part is written out first.
     pub(crate) fn print_range(&mut self, cx: &mut Context<Self>) {
-        let Some(Ask::Print { tab, scope, from, to, which }) = self.ask.take() else {
+        let Some(Ask::Print { tab, scope, from, to, which, paper }) = self.ask.take() else {
             return;
         };
         let Some(view) = self.tab(tab).map(|tab| tab.view.clone()) else {
@@ -342,7 +342,7 @@ impl Viewer {
             return self.toast(text, Severity::Warning, cx);
         }
         if pages.len() == all {
-            return self.print(tab, cx);
+            return self.print(tab, paper, cx);
         }
         let out = ely_office::print_copy(&self.tab(tab).expect("the tab is open").work);
         crate::logs::note(&format!("print: {} of {all} pages", pages.len()));
@@ -353,7 +353,7 @@ impl Viewer {
                 Ok(out)
             },
             move |viewer, done, _, cx| match done {
-                Ok(out) => ely_office::print_direct(out, cx),
+                Ok(out) => ely_office::print_direct_with(out, paper, cx),
                 Err(error) => viewer.failed("pdf.doing.print", &error, cx),
             },
             cx,
@@ -794,7 +794,7 @@ impl Viewer {
                             .on_click(move |_, _, cx| this.update(cx, |viewer, cx| viewer.extract_chosen(cx)))
                     })
             }
-            Ask::Print { scope, from, to, which, .. } => {
+            Ask::Print { scope, from, to, which, paper, .. } => {
                 let scoped = this.clone();
                 let pages = SegmentedControl::new("pdf-print-scope", match scope {
                     Scope::All => "all",
@@ -836,7 +836,7 @@ impl Viewer {
                 }
                 .into();
                 let picked = this.clone();
-                let side = Select::new("pdf-print-which", choices.to_vec())
+                let side =                 Select::new("pdf-print-which", choices.to_vec())
                     .selected(chosen)
                     .label(label("pdf.rotate.which"))
                     .on_change(move |value, _, cx| {
@@ -853,9 +853,47 @@ impl Viewer {
                             }
                         })
                     });
+                // The paper the sheet goes on.
+                let paper_choices = [
+                    ("auto", label("pdf.paper.auto")),
+                    ("a4", SharedString::from("A4")),
+                    ("a3", SharedString::from("A3")),
+                    ("a5", SharedString::from("A5")),
+                    ("letter", SharedString::from("Letter")),
+                    ("legal", SharedString::from("Legal")),
+                ]
+                .map(|(value, name)| Choice::new(value, name));
+                let chosen_paper: SharedString = match paper {
+                    ely_platform::print::Paper::Auto => "auto",
+                    ely_platform::print::Paper::A4 => "a4",
+                    ely_platform::print::Paper::A3 => "a3",
+                    ely_platform::print::Paper::A5 => "a5",
+                    ely_platform::print::Paper::Letter => "letter",
+                    ely_platform::print::Paper::Legal => "legal",
+                }
+                .into();
+                let papered = this.clone();
+                let sheet = Select::new("pdf-print-paper", paper_choices.to_vec())
+                    .selected(chosen_paper)
+                    .label(label("pdf.print.paper"))
+                    .on_change(move |value, _, cx| {
+                        papered.update(cx, |viewer, _| {
+                            if let Some(Ask::Print { paper, .. }) = viewer.ask.as_mut() {
+                                *paper = match value.as_ref() {
+                                    "a4" => ely_platform::print::Paper::A4,
+                                    "a3" => ely_platform::print::Paper::A3,
+                                    "a5" => ely_platform::print::Paper::A5,
+                                    "letter" => ely_platform::print::Paper::Letter,
+                                    "legal" => ely_platform::print::Paper::Legal,
+                                    _ => ely_platform::print::Paper::Auto,
+                                };
+                            }
+                        })
+                    });
                 let mut rows = DescriptionList::new()
                     .item(label("pdf.rotate.scope"), pages)
-                    .item(label("pdf.rotate.which"), side);
+                    .item(label("pdf.rotate.which"), side)
+                    .item(label("pdf.print.paper"), sheet);
                 if *scope == Scope::Range {
                     let first = this.clone();
                     let from_field = NumberInput::new("pdf-print-from", (*from + 1) as f64)

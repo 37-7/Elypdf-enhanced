@@ -1,4 +1,4 @@
-//! Printing a written PDF (§19.3).
+﻿//! Printing a written PDF (搂19.3).
 
 use gpui::Context;
 
@@ -16,20 +16,25 @@ pub fn print_later<H: Tabs>(pdf: std::path::PathBuf, cx: &mut Context<H>) {
     #[cfg(windows)]
     crate::preview::show(pdf, cx);
     #[cfg(not(windows))]
-    print_now(pdf, cx);
+    print_now(pdf, ely_platform::print::Paper::Auto, cx);
 }
 
 /// Prints `pdf` at once: the system's own dialog, no pages drawn first.
 pub fn print_direct<H: Tabs>(pdf: std::path::PathBuf, cx: &mut Context<H>) {
-    print_now(pdf, cx);
+    print_now(pdf, ely_platform::print::Paper::Auto, cx);
+}
+
+/// Prints `pdf` at once on a chosen paper.
+pub fn print_direct_with<H: Tabs>(pdf: std::path::PathBuf, paper: ely_platform::print::Paper, cx: &mut Context<H>) {
+    print_now(pdf, paper, cx);
 }
 
 /// Opens the print panel after GPUI releases the app.
-pub(crate) fn print_now<H: Tabs>(pdf: std::path::PathBuf, cx: &mut Context<H>) {
+pub(crate) fn print_now<H: Tabs>(pdf: std::path::PathBuf, paper: ely_platform::print::Paper, cx: &mut Context<H>) {
     let sides = ely_ui::settings::current(cx).two_sided;
     // The panel's modal loop calls back into GPUI.
     cx.spawn(async move |this, cx| {
-        let printed = ely_platform::print::print_pdf(&pdf, sides).await;
+        let printed = ely_platform::print::print_pdf(&pdf, sides, paper).await;
         // The copy may hold what a password guarded.
         if let Err(error) = std::fs::remove_file(&pdf) {
             log::error!("office: the print copy {} stays: {}", pdf.display(), ely_lok::logged(&error));
@@ -48,3 +53,4 @@ pub(crate) fn print_now<H: Tabs>(pdf: std::path::PathBuf, cx: &mut Context<H>) {
     })
     .detach();
 }
+

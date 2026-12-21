@@ -1,4 +1,4 @@
-//! The shell document apps share (§6), over any engine.
+﻿//! The shell document apps share (搂6), over any engine.
 
 pub mod chart;
 mod autosave;
@@ -57,7 +57,7 @@ pub use follow::Following;
 pub use links::{Linked, Linking, Links, UpdateLinks};
 pub use lok::{Commands, Lok, start, take_engine};
 pub use open::{Opening, Source};
-pub use print::{print_copy, print_direct, print_later};
+pub use print::{print_copy, print_direct, print_direct_with, print_later};
 pub use recent::Recent;
 pub use recover::{Keeping, Recovering};
 pub use remote::Remote;
@@ -152,7 +152,7 @@ pub type DocOf<H> = <<H as Host>::Engine as Engine>::Doc;
 pub enum Risk {
     /// Macros Ely will not round-trip (LOK-11).
     Macros,
-    /// Signatures an edit breaks (§11.4).
+    /// Signatures an edit breaks (搂11.4).
     Signed,
     /// A damaged file opened through a repaired copy (PDF-14).
     Repaired,
@@ -498,3 +498,4 @@ pub trait Tabs: Host {
 }
 
 impl<H: Host> Tabs for H {}
+

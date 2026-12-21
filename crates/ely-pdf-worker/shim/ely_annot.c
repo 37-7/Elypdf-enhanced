@@ -481,6 +481,49 @@ static int try_turn(fz_context *ctx, pdf_annot *annot, int quarter)
 	return ok;
 }
 
+/* Shifts the pairs in `array` by (dx, dy), as PDF pairs are x then y. */
+static void shift_pairs(fz_context *ctx, pdf_obj *array, float dx, float dy, pdf_document *pdf)
+{
+	int i, n = pdf_array_len(ctx, array);
+	for (i = 0; i + 1 < n; i += 2)
+	{
+		pdf_array_put(ctx, array, i, pdf_new_real(ctx, pdf_array_get_real(ctx, array, i) + dx));
+		pdf_array_put(ctx, array, i + 1, pdf_new_real(ctx, pdf_array_get_real(ctx, array, i + 1) + dy));
+	}
+}
+
+/* Moves the annotation by (dx, dy), in page space. */
+static void shift_annot(fz_context *ctx, pdf_document *pdf, pdf_annot *annot, float dx, float dy)
+{
+	pdf_obj *obj = pdf_annot_obj(ctx, annot), *list, *item;
+	int i;
+	item = pdf_dict_get(ctx, obj, PDF_NAME(Rect));
+	if (item && pdf_array_len(ctx, item) == 4)
+	{
+		pdf_array_put(ctx, item, 0, pdf_new_real(ctx, pdf_array_get_real(ctx, item, 0) + dx));
+		pdf_array_put(ctx, item, 1, pdf_new_real(ctx, pdf_array_get_real(ctx, item, 1) + dy));
+		pdf_array_put(ctx, item, 2, pdf_new_real(ctx, pdf_array_get_real(ctx, item, 2) + dx));
+		pdf_array_put(ctx, item, 3, pdf_new_real(ctx, pdf_array_get_real(ctx, item, 3) + dy));
+	}
+	item = pdf_dict_get(ctx, obj, PDF_NAME(QuadPoints));
+	if (item)
+		shift_pairs(ctx, item, dx, dy, pdf);
+	item = pdf_dict_get(ctx, obj, PDF_NAME(Vertices));
+	if (item)
+		shift_pairs(ctx, item, dx, dy, pdf);
+	item = pdf_dict_get(ctx, obj, PDF_NAME(L));
+	if (item)
+		shift_pairs(ctx, item, dx, dy, pdf);
+	list = pdf_dict_get(ctx, obj, PDF_NAME(InkList));
+	/* A stroke a list of pairs. */
+	for (i = 0; list && i < pdf_array_len(ctx, list); i++)
+	{
+		item = pdf_array_get(ctx, list, i);
+		if (item)
+			shift_pairs(ctx, item, dx, dy, pdf);
+	}
+}
+
 /* Sets an annotation's colour, contents, inside, border or turn, in one
    step. */
 int ely_change_annot(fz_context *ctx, fz_document *doc, int number, int id, const char *json)
@@ -496,7 +539,7 @@ int ely_change_annot(fz_context *ctx, fz_document *doc, int number, int id, cons
 	fz_try(ctx)
 	{
 		pdf_annot *annot;
-		fz_json *spec, *fill, *width, *dash, *rotate;
+		fz_json *spec, *fill, *width, *dash, *rotate, *dx, *dy;
 		const char *contents;
 		int color, applied = 0;
 		pdf = ely_pdf_of(ctx, doc);
@@ -510,10 +553,17 @@ int ely_change_annot(fz_context *ctx, fz_document *doc, int number, int id, cons
 		width = ely_member(ctx, spec, "width", FZ_JSON_NUMBER);
 		dash = ely_member(ctx, spec, "dash", FZ_JSON_NUMBER);
 		rotate = ely_member(ctx, spec, "rotate", FZ_JSON_NUMBER);
-		if (color < 0 && !contents && !fill && !width && !dash && !rotate)
+		dx = ely_member(ctx, spec, "dx", FZ_JSON_NUMBER);
+		dy = ely_member(ctx, spec, "dy", FZ_JSON_NUMBER);
+		if (color < 0 && !contents && !fill && !width && !dash && !rotate && !dx && !dy)
 			fz_throw(ctx, FZ_ERROR_ARGUMENT, "no change");
 		pdf_begin_operation(ctx, pdf, "Change an annotation");
 		begun = 1;
+		if (dx || dy)
+		{
+			shift_annot(ctx, pdf, annot, dx ? (float)dx->u.number : 0.0f, dy ? (float)dy->u.number : 0.0f);
+			applied++;
+		}
 		if (color >= 0)
 		{
 			float rgb[3] = { (color >> 16) / 255.0f, ((color >> 8) & 255) / 255.0f, (color & 255) / 255.0f };

@@ -1,4 +1,4 @@
-//! Windows: the system print dialog; Windows' PDF renderer draws.
+﻿//! Windows: the system print dialog; Windows' PDF renderer draws.
 
 use std::path::Path;
 
@@ -48,13 +48,13 @@ const BAND: usize = 32 << 20;
 const PROBE: u32 = 200;
 
 /// Shows the print dialog, then prints; false when cancelled.
-pub async fn print_pdf(pdf: &Path, sides: Sides) -> anyhow::Result<bool> {
+pub async fn print_pdf(pdf: &Path, sides: Sides, paper_choice: crate::print::Paper) -> anyhow::Result<bool> {
     let pdf = std::path::absolute(pdf)?;
     let sizes = {
         let pdf = pdf.clone();
         super::off(move || winrt(|| sizes(&open(&pdf)?))).await?
     };
-    let paper = super::paper_for(&sizes).ok_or_else(|| anyhow!("{} has no pages", pdf.display()))?;
+    let paper = paper_choice.points().or_else(|| super::paper_for(&sizes)).ok_or_else(|| anyhow!("{} has no pages", pdf.display()))?;
     log::info!("print: paper {}x{} points", paper.0, paper.1);
     let every = (0..sizes.len() as u32).collect();
     // Tests read the real job: written by the file printer.
@@ -109,7 +109,7 @@ impl Job {
                 let (width, height) = paper.millimetres();
                 let mm = |dips: f32| f64::from(dips) * 25.4 / 96.0;
                 bail!(
-                    "page {} is {:.0} × {:.0} mm; the printer's paper is {width:.0} × {height:.0} mm",
+                    "page {} is {:.0} 脳 {:.0} mm; the printer's paper is {width:.0} 脳 {height:.0} mm",
                     n + 1,
                     mm(size.Width),
                     mm(size.Height)
@@ -378,3 +378,4 @@ mod tests {
         assert_eq!(chosen(PD_PAGENUMS | PD_PRINTTOFILE, &ranges[..1], 6), (vec![1, 2], Some(wide("FILE:"))));
     }
 }
+

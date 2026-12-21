@@ -1,4 +1,4 @@
-//! One open PDF: its pages, tiles, text and picks (PDF-01).
+﻿//! One open PDF: its pages, tiles, text and picks (PDF-01).
 
 use std::{
     collections::{BTreeSet, HashMap, HashSet, VecDeque},
@@ -145,6 +145,8 @@ pub struct PdfView {
     pub marking: Option<crate::select::Selection>,
     /// A drag is choosing the characters to edit.
     pub picking: bool,
+    /// A note being dragged to a new place: page, id, from, now.
+    pub note_drag: Option<(usize, u64, (f32, f32), (f32, f32))>,
     /// A hand on the page: dragging it, or the middle button's auto scroll.
     pub grab: Option<crate::pages::Grab>,
     /// The pointer is over text: an I-beam, not a hand.
@@ -276,6 +278,7 @@ impl PdfView {
             sketch: None,
             marking: None,
             picking: false,
+        note_drag: None,
             grab: None,
             over_text: false,
             pressed: None,
@@ -508,3 +511,4 @@ impl Render for PdfView {
             .child(pages)
     }
 }
+

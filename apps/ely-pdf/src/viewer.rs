@@ -225,6 +225,45 @@ impl Viewer {
     }
 
     /// The active tab's view.
+    /// Says which tool is in hand and how to leave it.
+    fn tool_hint(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let Some(view) = self.active_view() else {
+            return gpui::div().into_any_element();
+        };
+        let key = match view.read(cx).tool {
+            crate::content::Tool::Highlight => "pdf.tool.highlight",
+            crate::content::Tool::Underline => "pdf.tool.underline",
+            crate::content::Tool::StrikeOut => "pdf.tool.strikeout",
+            crate::content::Tool::Square => "pdf.tool.square",
+            crate::content::Tool::Circle => "pdf.tool.circle",
+            crate::content::Tool::Line => "pdf.tool.line",
+            crate::content::Tool::Ink => "pdf.tool.ink",
+            crate::content::Tool::Stamp => "pdf.tool.stamp",
+            crate::content::Tool::Note => "pdf.tool.note",
+            _ => return gpui::div().into_any_element(),
+        };
+        let name = Self::text(cx, key, &[]);
+        let leave = Self::text(cx, "pdf.tool.leave", &[]);
+        gpui::div()
+            .absolute()
+            .bottom(gpui::px(12.0))
+            .left(gpui::px(0.0))
+            .right(gpui::px(0.0))
+            .flex()
+            .justify_center()
+            .child(
+                gpui::div()
+                    .px_3()
+                    .py_1()
+                    .rounded_md()
+                    .bg(gpui::rgba(0x2563ebee))
+                    .text_color(gpui::white())
+                    .text_sm()
+                    .child(format!("{name} · {leave}")),
+            )
+            .into_any_element()
+    }
+
     pub fn active_view(&self) -> Option<Entity<PdfView>> {
         self.active_tab().map(|tab| tab.view.clone())
     }
@@ -319,6 +358,7 @@ impl Render for Viewer {
         };
         let root = div()
             .size_full()
+            .relative()
             .key_context(context.as_str())
             .track_focus(&self.core.focus)
             .on_action(cx.listener(|viewer, _: &commands::New, _, cx| viewer.new_blank(cx)))
@@ -329,6 +369,7 @@ impl Render for Viewer {
             .on_action(cx.listener(Self::on_print))
             .on_action(cx.listener(Self::on_close_tab))
             .child(shell)
+            .child(self.tool_hint(cx))
             .children(self.core_dialog(cx))
             .children(self.tab_menu(cx))
             .children(self.ask_element(cx))
