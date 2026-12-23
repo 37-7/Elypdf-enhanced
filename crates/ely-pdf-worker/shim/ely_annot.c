@@ -114,7 +114,8 @@ static void set_dash(fz_context *ctx, pdf_annot *annot, int kind, float width)
 	pdf_obj *obj = pdf_annot_obj(ctx, annot);
 	pdf_obj *bs = pdf_dict_get(ctx, obj, PDF_NAME(BS));
 	pdf_obj *list;
-	if (!bs)
+	/* A /BS that is not a dict is replaced, not written over. */
+	if (!bs || !pdf_is_dict(ctx, bs))
 		bs = pdf_dict_put_dict(ctx, obj, PDF_NAME(BS), 2);
 	list = pdf_dict_put_array(ctx, bs, PDF_NAME(D), 2);
 	if (kind == 1)
@@ -127,6 +128,8 @@ static void set_dash(fz_context *ctx, pdf_annot *annot, int kind, float width)
 		pdf_array_push_real(ctx, list, width);
 		pdf_array_push_real(ctx, list, width * 2);
 	}
+	/* The appearance stream is built from the border: make it again. */
+	pdf_dirty_annot(ctx, annot);
 }
 
 /* A point turned a quarter turn clockwise about a centre. */
@@ -429,7 +432,11 @@ static int try_inside(fz_context *ctx, pdf_annot *annot, int inside)
 	fz_try(ctx)
 	{
 		if (inside < 0)
-			pdf_set_annot_interior_color(ctx, annot, 0, NULL);
+		{
+			/* n = 0 still wants a colour pointer. */
+			float none[3] = { 0, 0, 0 };
+			pdf_set_annot_interior_color(ctx, annot, 0, none);
+		}
 		else
 		{
 			float rgb[3] = { (inside >> 16) / 255.0f, ((inside >> 8) & 255) / 255.0f, (inside & 255) / 255.0f };
@@ -585,6 +592,8 @@ int ely_change_annot(fz_context *ctx, fz_document *doc, int number, int id, cons
 			applied++;
 		if (!applied)
 			fz_throw(ctx, FZ_ERROR_ARGUMENT, "no change");
+		/* Geometry may have moved without setting a colour: resynthesise. */
+		pdf_dirty_annot(ctx, annot);
 		pdf_update_annot(ctx, annot);
 		pdf_end_operation(ctx, pdf);
 	}

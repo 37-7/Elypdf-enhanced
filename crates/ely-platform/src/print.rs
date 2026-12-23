@@ -10,6 +10,7 @@ pub enum Paper {
     A4,
     A3,
     A5,
+    B5,
     Letter,
     Legal,
 }
@@ -22,6 +23,7 @@ impl Paper {
             Paper::A4 => (595.28, 841.89),
             Paper::A3 => (841.89, 1190.55),
             Paper::A5 => (419.53, 595.28),
+            Paper::B5 => (498.9, 708.66),
             Paper::Letter => (612.0, 792.0),
             Paper::Legal => (612.0, 1008.0),
         })

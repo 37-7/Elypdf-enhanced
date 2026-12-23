@@ -305,12 +305,14 @@ int ely_render(fz_context *ctx, fz_document *doc, int number, float scale, int r
 	return 0;
 }
 
-/* One character: line, code point, box in page points. */
+/* One character: line, code point, box in page points, and whether MuPDF
+   made it up to fill a gap (a synthetic space is not in any block's text). */
 typedef struct
 {
 	int line;
 	int c;
 	float x0, y0, x1, y1;
+	int synthetic;
 } ely_char;
 
 static void add_chars(fz_context *ctx, fz_buffer *buf, fz_stext_block *block, int *line)
@@ -325,7 +327,7 @@ static void add_chars(fz_context *ctx, fz_buffer *buf, fz_stext_block *block, in
 			for (fz_stext_char *ch = l->first_char; ch; ch = ch->next)
 			{
 				fz_rect box = fz_rect_from_quad(ch->quad);
-				ely_char one = { *line, ch->c, box.x0, box.y0, box.x1, box.y1 };
+				ely_char one = { *line, ch->c, box.x0, box.y0, box.x1, box.y1, (ch->flags & FZ_STEXT_SYNTHETIC) != 0 };
 				fz_append_data(ctx, buf, &one, sizeof one);
 			}
 	}

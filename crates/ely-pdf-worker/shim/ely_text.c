@@ -65,7 +65,7 @@ static void block_targets(fz_context *ctx, fz_stext_block *block, fz_matrix to_u
 		/* The newline the block's text holds between its lines. */
 		if (line != block->u.t.first_line)
 			at++;
-		for (ch = line->first_char; ch; ch = ch->next, at++)
+		for (ch = line->first_char; ch; ch = ch->next)
 			if (!(ch->flags & FZ_STEXT_SYNTHETIC))
 			{
 				t->at[t->n] = fz_transform_point(ch->origin, to_user);
@@ -73,6 +73,8 @@ static void block_targets(fz_context *ctx, fz_stext_block *block, fz_matrix to_u
 				t->ch[t->n] = ch;
 				t->in[t->n] = from < 0 || (at >= from && at < to);
 				t->n++;
+				/* The block's text counts real characters only. */
+				at++;
 			}
 	}
 }

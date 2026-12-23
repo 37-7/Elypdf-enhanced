@@ -1,4 +1,4 @@
-//! Crop, insert, extract and split (PDF-02).
+﻿//! Crop, insert, extract and split (PDF-02).
 
 use std::{
     io::{self, Write as _},
@@ -859,6 +859,7 @@ impl Viewer {
                     ("a4", SharedString::from("A4")),
                     ("a3", SharedString::from("A3")),
                     ("a5", SharedString::from("A5")),
+                    ("b5", SharedString::from("B5")),
                     ("letter", SharedString::from("Letter")),
                     ("legal", SharedString::from("Legal")),
                 ]
@@ -868,6 +869,7 @@ impl Viewer {
                     ely_platform::print::Paper::A4 => "a4",
                     ely_platform::print::Paper::A3 => "a3",
                     ely_platform::print::Paper::A5 => "a5",
+                    ely_platform::print::Paper::B5 => "b5",
                     ely_platform::print::Paper::Letter => "letter",
                     ely_platform::print::Paper::Legal => "legal",
                 }
@@ -883,6 +885,7 @@ impl Viewer {
                                     "a4" => ely_platform::print::Paper::A4,
                                     "a3" => ely_platform::print::Paper::A3,
                                     "a5" => ely_platform::print::Paper::A5,
+                                    "b5" => ely_platform::print::Paper::B5,
                                     "letter" => ely_platform::print::Paper::Letter,
                                     "legal" => ely_platform::print::Paper::Legal,
                                     _ => ely_platform::print::Paper::Auto,
@@ -1220,3 +1223,4 @@ mod tests {
         assert_eq!(super::unturn([1.0, 2.0, 3.0, 4.0], 270), [4.0, 1.0, 2.0, 3.0]);
     }
 }
+

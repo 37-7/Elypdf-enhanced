@@ -291,21 +291,34 @@ impl PdfView {
     }
 
     /// The block, and the place in its text, a picked span of `page` covers.
-    pub fn block_of_span(&self, page: usize, span: std::ops::Range<usize>) -> Option<(usize, usize, usize)> {
+    pub     fn block_of_span(&self, page: usize, span: std::ops::Range<usize>) -> Option<(usize, usize, usize)> {
         let chars = self.text.get(&page)?;
         let blocks = &self.layers.get(&page)?.blocks;
         let mut start = 0;
         for (index, block) in blocks.iter().enumerate() {
+            // A block's text leaves out the synthetic characters MuPDF fills gaps with.
             let count = block.text.chars().filter(|c| *c != '\n').count();
-            let end = start + count;
-            if span.start >= start && span.start < end && end <= chars.len() {
+            let mut end = start;
+            let mut seen = 0;
+            while end < chars.len() && seen < count {
+                if !chars[end].synthetic {
+                    seen += 1;
+                }
+                end += 1;
+            }
+            if seen == count && span.start >= start && span.start < end {
                 // The block's text holds a newline between its lines.
                 let offset = |at: usize| {
                     let mut off = 0;
-                    for i in start..at.min(end) {
-                        if i > start && chars[i].line != chars[i - 1].line {
+                    let mut line: Option<i32> = None;
+                    for i in start..at.min(chars.len()) {
+                        if chars[i].synthetic {
+                            continue;
+                        }
+                        if line.is_some_and(|last| last != chars[i].line) {
                             off += 1;
                         }
+                        line = Some(chars[i].line);
                         off += 1;
                     }
                     off

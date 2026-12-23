@@ -1,4 +1,4 @@
-//! Text picked with the mouse, across pages, and copied (PDF-01).
+﻿//! Text picked with the mouse, across pages, and copied (PDF-01).
 
 use std::sync::Arc;
 
@@ -203,7 +203,7 @@ mod tests {
 
     fn line(line: i32, text: &str, y: f32) -> Vec<Char> {
         (text.chars().enumerate())
-            .map(|(at, c)| Char { line, c, rect: [at as f32 * 10.0, y, at as f32 * 10.0 + 10.0, y + 12.0] })
+            .map(|(at, c)| Char { line, c, rect: [at as f32 * 10.0, y, at as f32 * 10.0 + 10.0, y + 12.0], synthetic: false })
             .collect()
     }
 
@@ -225,3 +225,4 @@ mod tests {
         assert_eq!((across.on(1, 5), across.on(2, 5), across.on(3, 5), across.on(4, 5)), (Some(3..5), Some(0..5), Some(0..2), None));
     }
 }
+

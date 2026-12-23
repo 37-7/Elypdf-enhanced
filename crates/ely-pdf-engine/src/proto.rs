@@ -138,6 +138,8 @@ pub struct Char {
     pub c: char,
     /// x0, y0, x1, y1 in page points.
     pub rect: [f32; 4],
+    /// Filled in by MuPDF for a gap; not part of any block's text.
+    pub synthetic: bool,
 }
 
 /// Page sides, in points: one point to Acrobat's 15,000,000 inches.
@@ -172,7 +174,7 @@ pub fn boxes(bytes: &[u8], count: usize) -> io::Result<Vec<[f32; 4]>> {
 }
 
 /// Bytes a character takes in a TEXT reply.
-pub const CHAR_BYTES: usize = 24;
+pub const CHAR_BYTES: usize = 28;
 
 /// Parses a TEXT reply: line, code point, four box floats.
 pub fn chars(bytes: &[u8]) -> io::Result<Vec<Char>> {
@@ -192,6 +194,7 @@ pub fn chars(bytes: &[u8]) -> io::Result<Vec<Char>> {
                 c: char::from_u32(code)
                     .ok_or_else(|| io::Error::other(format!("no character {code}")))?,
                 rect: [2, 3, 4, 5].map(|n| f32::from_ne_bytes(word(one, n))),
+                synthetic: i32::from_ne_bytes(word(one, 6)) != 0,
             })
         })
         .collect()

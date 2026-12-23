@@ -1,11 +1,11 @@
-//! Page numbers and watermarks: asked, then drawn over the pages (PDF-09, PDF-10).
+﻿//! Page numbers and watermarks: asked, then drawn over the pages (PDF-09, PDF-10).
 
 use ely_gpui_component::{
     buttons::{Button, ButtonVariant},
     data_display::DescriptionList,
     forms::{Checkbox, Choice, ColorPalette, Input, NumberInput, Select, TextInput},
     overlays::Dialog as Card,
-    theme::ControlSize,
+    theme::{ControlSize, TextSize, ActiveTheme as _},
 };
 use ely_office::{Closing as _, Tabs as _};
 use gpui::{
@@ -508,7 +508,7 @@ impl Viewer {
                     });
                 let turned = NumberInput::new("pdf-mark-angle", f64::from(*angle))
                     .range(-180.0, 180.0)
-                    .suffix("°")
+                    .suffix("掳")
                     .label(label("pdf.mark.angle"))
                     .on_change({
                         let changed = this.clone();
@@ -567,10 +567,10 @@ impl Viewer {
             Overlay::Remove { scanning, found, annots, layers, ours, repeat, pictures, .. } => {
                 let mut rows = div().flex().flex_col().gap_2();
                 match found {
-                    None => rows = rows.child(div().text_sm().child(label(if *scanning { "pdf.mark.scan" } else { "pdf.mark.none_found" }))),
+                    None => rows = rows.child(div().text_size(cx.theme().text_size(TextSize::Sm)).text_color(cx.theme().colors.fg_muted).child(label(if *scanning { "pdf.mark.scan" } else { "pdf.mark.none_found" }))),
                     Some(list) => {
                         if list.annots.is_empty() && list.layers.is_empty() && list.ours.is_empty() && list.repeat.is_empty() {
-                            rows = rows.child(div().text_sm().child(label("pdf.mark.none_found")));
+                            rows = rows.child(div().text_size(cx.theme().text_size(TextSize::Sm)).text_color(cx.theme().colors.fg_muted).child(label("pdf.mark.none_found")));
                         }
                         if !list.annots.is_empty() {
                             let pages = pages_of(list.annots.iter().map(|(page, ..)| *page));
@@ -647,3 +647,4 @@ impl Viewer {
         Some(card.into_any_element())
     }
 }
+

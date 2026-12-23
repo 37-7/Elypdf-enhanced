@@ -1,4 +1,4 @@
-//! Shown pages as assistive tech reads them (UX-11).
+﻿//! Shown pages as assistive tech reads them (UX-11).
 
 use std::{ops::Range, sync::Arc};
 
@@ -82,16 +82,16 @@ mod tests {
                     line += 1;
                     return None;
                 }
-                Some(Char { line, c, rect: [0.0; 4] })
+                Some(Char { line, c, rect: [0.0; 4], synthetic: false })
             })
             .collect()
     }
 
     #[test]
     fn a_page_reads_line_by_line() {
-        let read = lines(2, &chars("Hello|PDF 世界"));
+        let read = lines(2, &chars("Hello|PDF 涓栫晫"));
         let text: Vec<String> = read.iter().map(|line| line.chars.iter().collect()).collect();
-        assert_eq!(text, ["Hello", "PDF 世界"]);
+        assert_eq!(text, ["Hello", "PDF 涓栫晫"]);
         assert_eq!(read[1].first, 5, "the second line starts after five chars");
         let span = |from, to| Span { from, to };
         assert_eq!(picked(&read[1], span((2, 6), (2, 7))), Some(1..3));
@@ -103,3 +103,4 @@ mod tests {
         assert_eq!(picked(&read[1], span((3, 0), (4, 0))), None, "pages after");
     }
 }
+

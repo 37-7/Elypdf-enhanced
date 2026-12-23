@@ -1,4 +1,4 @@
-//! Annotation and form tools on the page (PDF-05, PDF-06).
+﻿//! Annotation and form tools on the page (PDF-05, PDF-06).
 
 use std::collections::HashMap;
 
@@ -452,10 +452,11 @@ mod tests {
 
     #[test]
     fn picked_text_marks_one_box_a_line_and_boxes_stay_on_the_page() {
-        let c = |line, x: f32, y: f32| Char { line, c: 'a', rect: [x, y, x + 10.0, y + 12.0] };
+        let c = |line, x: f32, y: f32| Char { line, c: 'a', rect: [x, y, x + 10.0, y + 12.0], synthetic: false };
         let chars = [c(0, 0.0, 0.0), c(0, 10.0, 1.0), c(1, 0.0, 20.0)];
         assert_eq!(line_boxes(&chars), [[0.0, 0.0, 20.0, 13.0], [0.0, 20.0, 10.0, 32.0]]);
         assert_eq!(around((5.0, 5.0), (20.0, 10.0), (100.0, 100.0)), [0.0, 0.0, 20.0, 10.0]);
         assert_eq!(around((50.0, 50.0), (20.0, 10.0), (100.0, 100.0)), [40.0, 45.0, 60.0, 55.0]);
     }
 }
+
